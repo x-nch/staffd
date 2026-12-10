@@ -1,9 +1,10 @@
+import shlex
 import subprocess
 
 from langchain_core.tools import tool
 
 from ..config import PermissionsConfig
-from ..permissions import check_shell
+from ..permissions import PermissionDenied, check_shell
 
 _permissions: PermissionsConfig | None = None
 
@@ -18,6 +19,11 @@ def run_shell(command: str, role: str) -> str:
     """Run an allow-listed local shell command as a staff role."""
     if _permissions is None:
         raise RuntimeError("permissions not configured")
-    check_shell(_permissions.roles[role], command)
-    proc = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=60)
+    policy = _permissions.roles.get(role)
+    if policy is None:
+        raise PermissionDenied(f"unknown role: {role!r}")
+    check_shell(policy, command)
+    proc = subprocess.run(
+        shlex.split(command), shell=False, capture_output=True, text=True, timeout=60
+    )
     return (proc.stdout + proc.stderr)[:8000]

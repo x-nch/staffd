@@ -25,4 +25,6 @@ def setup_logging(log_path: Path) -> None:
     stream_handler.setFormatter(formatter)
     root = logging.getLogger()
     root.setLevel(logging.INFO)
+    for old in root.handlers:
+        old.close()
     root.handlers = [file_handler, stream_handler]

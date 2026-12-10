@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from langchain_core.messages import HumanMessage
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel
@@ -25,7 +26,9 @@ class ResumeRequest(BaseModel):
     decision: str
 
 
-def create_app(config_dir: Path | None = None, checkpointer=None) -> FastAPI:
+def create_app(
+    config_dir: Path | None = None, checkpointer: BaseCheckpointSaver | None = None
+) -> FastAPI:
     config_dir = config_dir or Path(__file__).parents[2] / "config"
     cfg = load_config(config_dir)
     setup_logging(cfg.staff["ops"].workspace / "state/logs/staffd.log")
@@ -38,8 +41,10 @@ def create_app(config_dir: Path | None = None, checkpointer=None) -> FastAPI:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        yield
-        stack.close()
+        try:
+            yield
+        finally:
+            stack.close()
 
     graph = build_graph(cfg, checkpointer)
     app = FastAPI(title="staffd", lifespan=lifespan)

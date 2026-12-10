@@ -1,0 +1,19 @@
+import pytest
+
+from staffd.config import PermissionSet, PermissionsConfig
+from staffd.permissions import PermissionDenied
+from staffd.tools import shell
+
+
+@pytest.fixture(autouse=True)
+def perms():
+    shell.configure_permissions(PermissionsConfig(roles={"ops": PermissionSet(shell_allow=["echo *"])}))
+
+
+def test_runs_allowed_command():
+    assert "hello" in shell.run_shell.invoke({"command": "echo hello", "role": "ops"})
+
+
+def test_denies_unlisted():
+    with pytest.raises(PermissionDenied):
+        shell.run_shell.invoke({"command": "whoami", "role": "ops"})

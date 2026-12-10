@@ -1,0 +1,20 @@
+default_role: ops
+roles:
+  supervisor:
+    provider: cloud
+    model: gpt-5
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    fallback: supervisor-local
+  supervisor-local:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null
+  ops:
+    provider: llm-stack
+    model: coder-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null

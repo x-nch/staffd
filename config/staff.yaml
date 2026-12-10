@@ -1,0 +1,11 @@
+workspace: ~/.xnch/chief-of-staff
+service:
+  host: 127.0.0.1
+  port: 4700
+staff:
+  supervisor:
+    mission: "Plan and route work to staff."
+    model_role: supervisor
+  ops:
+    mission: "Run local checks, inspect services, report system state."
+    model_role: ops

@@ -1,0 +1,12 @@
+roles:
+  supervisor: {shell_allow: [], write_roots: [], external: []}
+  ops:
+    shell_allow:
+      - "git status*"
+      - "git log*"
+      - "launchctl list*"
+      - "ps aux*"
+      - "df -h*"
+      - "ssh node-b *"
+    write_roots: []
+    external: []

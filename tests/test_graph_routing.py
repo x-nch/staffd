@@ -88,4 +88,29 @@ def test_ops_node_runs_json_tool_request(monkeypatch):
     assert out["result"] == "the check printed hello"
     # the second model call saw the tool observation fed back as a HumanMessage
     assert any("hello from ops" in str(m.content) for m in seen[1] if isinstance(m, HumanMessage))
+    # and every node-produced message is persisted through the messages channel
+    from langgraph.graph.message import add_messages
+
+    persisted = add_messages([], out["messages"])
+    assert any(isinstance(m, AIMessage) and tool_reply in m.content for m in persisted)
+    assert any(
+        isinstance(m, HumanMessage) and "hello from ops" in m.content for m in persisted
+    )
+    assert persisted[-1].content == "the check printed hello"
+
+
+def test_ops_node_rejects_invalid_tool_args(monkeypatch):
+    from staffd import staff
+
+    ops_model = _scripted(['{"tool": "run_shell", "args": {"command": "echo hi"}}'])
+    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+
+    out = staff.ops.ops_node(
+        {"messages": [HumanMessage("run the check")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+
+    assert out["result"].startswith("invalid tool call:")
+    assert "role" in out["result"]
+    assert [m.content for m in out["messages"]] == [out["result"]]
 

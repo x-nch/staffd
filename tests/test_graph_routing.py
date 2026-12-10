@@ -1,0 +1,91 @@
+from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.checkpoint.memory import InMemorySaver
+
+from staffd.config import (
+    AppConfig,
+    ModelsConfig,
+    ModelSpec,
+    PermissionSet,
+    PermissionsConfig,
+    Provider,
+    ServiceConfig,
+    StaffSpec,
+)
+from staffd.graph import build_graph
+
+
+class _Scripted(FakeMessagesListChatModel):
+    """Returns scripted responses in order, cycling once exhausted."""
+
+
+def _scripted(responses: list[str]) -> _Scripted:
+    return _Scripted(responses=[AIMessage(content=r) for r in responses])
+
+
+def make_cfg() -> AppConfig:
+    return AppConfig(
+        staff={"ops": StaffSpec(mission="ops", model_role="ops")},
+        models=ModelsConfig(
+            default_role="ops",
+            roles={
+                "supervisor": ModelSpec(
+                    provider=Provider.cloud, model="m", base_url="http://x", api_key_env=None
+                ),
+                "ops": ModelSpec(provider=Provider.llm_stack, model="m", base_url="http://x"),
+            },
+        ),
+        permissions=PermissionsConfig(roles={"ops": PermissionSet()}),
+        service=ServiceConfig(),
+    )
+
+
+def test_supervisor_routes_to_ops_then_finishes(monkeypatch):
+    from staffd import staff, supervisor
+
+    cfg = make_cfg()
+    # The supervisor is asked once to dispatch, then once more after ops reports
+    # back; the scripted models must persist across calls (one instance each).
+    sup_model = _scripted(["ops", "FINISH"])
+    ops_model = _scripted(["checked services: all up"])
+    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
+    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("check services")]},
+        config={"configurable": {"thread_id": "t1", "app_config": cfg}},
+    )
+    assert "all up" in out["result"]
+
+
+def test_ops_node_runs_json_tool_request(monkeypatch):
+    from staffd import staff
+    from staffd.tools import shell
+
+    shell.configure_permissions(
+        PermissionsConfig(roles={"ops": PermissionSet(shell_allow=["echo *"])})
+    )
+    tool_reply = (
+        '{"tool": "run_shell", "args": {"command": "echo hello from ops", "role": "ops"}}'
+    )
+    seen: list = []
+
+    class _Recording(_Scripted):
+        def invoke(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super().invoke(messages, *args, **kwargs)
+
+    ops_model = _Recording(
+        responses=[AIMessage(content=tool_reply), AIMessage(content="the check printed hello")]
+    )
+    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+
+    out = staff.ops.ops_node(
+        {"messages": [HumanMessage("run the check")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+
+    assert out["result"] == "the check printed hello"
+    # the second model call saw the tool observation fed back as a HumanMessage
+    assert any("hello from ops" in str(m.content) for m in seen[1] if isinstance(m, HumanMessage))
+

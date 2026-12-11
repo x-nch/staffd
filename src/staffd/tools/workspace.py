@@ -13,7 +13,7 @@ def configure_permissions(perms: PermissionsConfig) -> None:
     _permissions = perms
 
 
-def _sanitize_slug(slug: str) -> str:
+def sanitize_slug(slug: str) -> str:
     if not isinstance(slug, str):
         raise PermissionDenied("draft slug must be a string")
     cleaned = slug.strip()
@@ -56,7 +56,7 @@ def write_draft(slug: str, content: str, role: str, kind: str = "drafts") -> str
     if not policy.write_roots:
         raise PermissionDenied(f"role {role!r} may not write drafts")
     root = _select_root(policy.write_roots, kind)
-    path = _target(root, f"{_sanitize_slug(slug)}.md")
+    path = _target(root, f"{sanitize_slug(slug)}.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
     return f"wrote {path}"

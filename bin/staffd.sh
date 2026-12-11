@@ -31,6 +31,13 @@ if ! nc -z 127.0.0.1 8765 2>/dev/null; then
   fi
 fi
 
+SECRETS_ENV="$HOME/.xnch/config/env/secrets.env"
+if [ -f "$SECRETS_ENV" ]; then
+  set -a
+  source "$SECRETS_ENV" || true
+  set +a
+fi
+
 cd "$HOME/xnchSystems/staffd"
 "$HOME/xnchSystems/staffd/.venv/bin/uvicorn" staffd.api:create_app --factory \
   --host 127.0.0.1 --port 4700 &

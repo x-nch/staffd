@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from .config import load_config
 from .graph import build_graph
 from .logging import setup_logging
+from .tools import shell, workspace
 
 logger = logging.getLogger("staffd.api")
 
@@ -31,6 +32,8 @@ def create_app(
 ) -> FastAPI:
     config_dir = config_dir or Path(__file__).parents[2] / "config"
     cfg = load_config(config_dir)
+    shell.configure_permissions(cfg.permissions)
+    workspace.configure_permissions(cfg.permissions)
     setup_logging(cfg.staff["ops"].workspace / "state/logs/staffd.log")
 
     stack = contextlib.ExitStack()

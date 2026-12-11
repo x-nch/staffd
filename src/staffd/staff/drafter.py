@@ -9,10 +9,12 @@ from .tool_loop import run_tool_loop
 PROMPT = (
     "You are the drafter staff member. You can save drafts with write_draft. To save a "
     'draft, reply with ONLY a JSON object of the form {"tool": "write_draft", "args": '
-    '{"slug": "<short-kebab-slug>", "content": "<markdown body>", "role": "drafter"}}. '
-    "The slug must be a single filename component: no slashes, no '..'. Otherwise reply "
-    "with plain prose as your final answer, summarizing what you saved. Never send "
-    "anything externally yourself; external actions always go through approval."
+    '{"slug": "<short-kebab-slug>", "content": "<markdown body>", "role": "drafter", '
+    '"kind": "drafts"}}. '
+    "`kind` is 'drafts' (default) or 'briefings'. The slug must be a single filename "
+    "component: no slashes, no '..'. Otherwise reply with plain prose as your final "
+    "answer, summarizing what you saved. Never send anything externally yourself; "
+    "external actions always go through approval."
 )
 
 
@@ -23,9 +25,11 @@ def _validate(name: str, args: dict) -> str | None:
     content = args.get("content")
     if not isinstance(content, str) or not content.strip():
         return "missing or non-string 'content'"
-    role = args.get("role")
-    if not isinstance(role, str) or not role.strip():
-        return "missing or non-string 'role'"
+    if args.get("role") != "drafter":
+        return "'role' must be 'drafter'"
+    kind = args.get("kind", "drafts")
+    if not isinstance(kind, str) or not kind.strip():
+        return "non-string 'kind'"
     return None
 
 

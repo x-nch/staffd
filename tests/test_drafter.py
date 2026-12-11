@@ -64,6 +64,41 @@ def test_write_draft_writes_under_drafts(tmp_path):
     assert str(path) in out
 
 
+def test_write_draft_writes_under_briefings(tmp_path):
+    _configure(tmp_path)
+
+    out = workspace.write_draft.invoke(
+        {"slug": "weekly", "content": "Briefing body", "role": "drafter", "kind": "briefings"}
+    )
+
+    path = tmp_path / "briefings/weekly.md"
+    assert path.read_text() == "Briefing body"
+    assert str(path) in out
+    assert not (tmp_path / "drafts/weekly.md").exists()
+
+
+def test_write_draft_rejects_unknown_kind(tmp_path):
+    _configure(tmp_path)
+
+    with pytest.raises(PermissionDenied):
+        workspace.write_draft.invoke(
+            {"slug": "ok", "content": "x", "role": "drafter", "kind": "secrets"}
+        )
+
+
+@pytest.mark.parametrize("kind", ["drafts", "briefings"])
+def test_write_draft_rejects_path_escape_in_every_root(tmp_path, kind):
+    _configure(tmp_path)
+
+    with pytest.raises(PermissionDenied):
+        workspace.write_draft.invoke(
+            {"slug": "../escape", "content": "x", "role": "drafter", "kind": kind}
+        )
+
+    assert not (tmp_path / "escape.md").exists()
+    assert not (tmp_path.parent / "escape.md").exists()
+
+
 @pytest.mark.parametrize(
     "slug", ["../escape", "nested/path", "..", "", "  ", "a\\b", ".hidden", "with\x00nul"]
 )
@@ -113,6 +148,27 @@ def test_drafter_node_writes_draft_file(monkeypatch, tmp_path):
 
     assert out["result"] == "saved drafts/brief-1.md"
     assert (tmp_path / "drafts/brief-1.md").read_text() == "# Brief\nAll good"
+
+
+def test_drafter_node_rejects_non_drafter_role(monkeypatch, tmp_path):
+    from staffd import staff
+
+    _configure(tmp_path)
+    call = (
+        '{"tool": "write_draft", "args": {"slug": "x", '
+        '"content": "y", "role": "ops"}}'
+    )
+    model = _scripted([call])
+    monkeypatch.setattr(staff.drafter, "build_chat_model", lambda role, cfg, env=None: model)
+
+    out = staff.drafter.drafter_node(
+        {"messages": [HumanMessage("draft it")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+
+    assert out["result"].startswith("invalid tool call:")
+    assert "role" in out["result"]
+    assert not (tmp_path / "drafts/x.md").exists()
 
 
 def test_drafter_node_reports_denied_write(monkeypatch, tmp_path):

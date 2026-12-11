@@ -37,9 +37,17 @@ def _target(root: Path, filename: str) -> Path:
     return path
 
 
+def _select_root(roots: list[Path], kind: str) -> Path:
+    name = kind.strip()
+    for root in roots:
+        if root.expanduser().name == name:
+            return root
+    raise PermissionDenied(f"no write root named {kind!r} for this role")
+
+
 @tool
-def write_draft(slug: str, content: str, role: str) -> str:
-    """Write a draft markdown file under the role's first allowed write root."""
+def write_draft(slug: str, content: str, role: str, kind: str = "drafts") -> str:
+    """Write a draft markdown file under the role's write root named `kind`."""
     if _permissions is None:
         raise RuntimeError("permissions not configured")
     policy = _permissions.roles.get(role)
@@ -47,7 +55,8 @@ def write_draft(slug: str, content: str, role: str) -> str:
         raise PermissionDenied(f"unknown role: {role!r}")
     if not policy.write_roots:
         raise PermissionDenied(f"role {role!r} may not write drafts")
-    path = _target(policy.write_roots[0], f"{_sanitize_slug(slug)}.md")
+    root = _select_root(policy.write_roots, kind)
+    path = _target(root, f"{_sanitize_slug(slug)}.md")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
     return f"wrote {path}"

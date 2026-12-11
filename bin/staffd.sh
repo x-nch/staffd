@@ -2,11 +2,37 @@
 # bin/staffd.sh - ssh tunnel to node-b llm-stack + staffd
 set -e
 TUNNEL_PID=""
+
+cleanup() {
+  if [ -n "$TUNNEL_PID" ] && kill -0 "$TUNNEL_PID" 2>/dev/null; then
+    kill "$TUNNEL_PID" 2>/dev/null || true
+    wait "$TUNNEL_PID" 2>/dev/null || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
 if ! nc -z 127.0.0.1 8765 2>/dev/null; then
   ssh -N -L 8765:127.0.0.1:8765 node-b &
   TUNNEL_PID=$!
-  sleep 2
+  tunnel_up=0
+  for _ in {1..20}; do
+    if nc -z 127.0.0.1 8765 2>/dev/null; then
+      tunnel_up=1
+      break
+    fi
+    if ! kill -0 "$TUNNEL_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.5
+  done
+  if [ "$tunnel_up" -ne 1 ]; then
+    echo "staffd: ssh tunnel to node-b:8765 failed to come up" >&2
+    exit 1
+  fi
 fi
-trap '[ -n "$TUNNEL_PID" ] && kill $TUNNEL_PID' EXIT
+
 cd "$HOME/xnchSystems/staffd"
-exec "$HOME/xnchSystems/staffd/.venv/bin/uvicorn" staffd.api:create_app --factory --host 127.0.0.1 --port 4700
+"$HOME/xnchSystems/staffd/.venv/bin/uvicorn" staffd.api:create_app --factory \
+  --host 127.0.0.1 --port 4700 &
+UVICORN_PID=$!
+wait "$UVICORN_PID"

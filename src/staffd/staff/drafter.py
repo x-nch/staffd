@@ -1,0 +1,36 @@
+from langchain_core.runnables import RunnableConfig
+
+from ..config import AppConfig
+from ..models import build_chat_model
+from ..state import StaffState
+from ..tools import write_draft
+from .tool_loop import run_tool_loop
+
+PROMPT = (
+    "You are the drafter staff member. You can save drafts with write_draft. To save a "
+    'draft, reply with ONLY a JSON object of the form {"tool": "write_draft", "args": '
+    '{"slug": "<short-kebab-slug>", "content": "<markdown body>", "role": "drafter"}}. '
+    "The slug must be a single filename component: no slashes, no '..'. Otherwise reply "
+    "with plain prose as your final answer, summarizing what you saved. Never send "
+    "anything externally yourself; external actions always go through approval."
+)
+
+
+def _validate(name: str, args: dict) -> str | None:
+    slug = args.get("slug")
+    if not isinstance(slug, str) or not slug.strip():
+        return "missing or non-string 'slug'"
+    content = args.get("content")
+    if not isinstance(content, str) or not content.strip():
+        return "missing or non-string 'content'"
+    role = args.get("role")
+    if not isinstance(role, str) or not role.strip():
+        return "missing or non-string 'role'"
+    return None
+
+
+def drafter_node(state: StaffState, config: RunnableConfig) -> dict:
+    cfg: AppConfig = config["configurable"]["app_config"]
+    model = build_chat_model("drafter", cfg.models)
+    tools = {"write_draft": write_draft}
+    return run_tool_loop(model, PROMPT, state.get("messages", []), tools, _validate)

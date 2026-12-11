@@ -15,3 +15,12 @@ def test_loads_three_configs():
 def test_workspace_expands_home(tmp_path):
     cfg = load_config(CONFIG_DIR)
     assert cfg.staff["ops"].workspace == Path.home() / ".xnch/chief-of-staff"
+
+
+def test_researcher_and_drafter_roles_configured():
+    cfg = load_config(CONFIG_DIR)
+    assert cfg.models.roles["researcher"].provider == "llm-stack"
+    assert cfg.models.roles["drafter"].provider == "llm-stack"
+    roots = [str(p) for p in cfg.permissions.roles["drafter"].write_roots]
+    assert any(r.endswith("drafts") for r in roots)
+    assert any(r.endswith("briefings") for r in roots)

@@ -18,3 +18,15 @@ roles:
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
+  researcher:
+    provider: llm-stack
+    model: coder-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null
+  drafter:
+    provider: llm-stack
+    model: coder-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null

@@ -58,6 +58,42 @@ def test_supervisor_routes_to_ops_then_finishes(monkeypatch):
     assert "all up" in out["result"]
 
 
+def test_supervisor_routes_to_researcher_then_finishes(monkeypatch):
+    from staffd import staff, supervisor
+
+    cfg = make_cfg()
+    sup_model = _scripted(["researcher", "FINISH"])
+    researcher_model = _scripted(["found: staffd uses LangGraph"])
+    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
+    monkeypatch.setattr(
+        staff.researcher, "build_chat_model", lambda role, cfg, env=None: researcher_model
+    )
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("research staffd")]},
+        config={"configurable": {"thread_id": "t2", "app_config": cfg}},
+    )
+    assert "LangGraph" in out["result"]
+
+
+def test_supervisor_routes_to_drafter_then_finishes(monkeypatch):
+    from staffd import staff, supervisor
+
+    cfg = make_cfg()
+    sup_model = _scripted(["drafter", "FINISH"])
+    drafter_model = _scripted(["drafted the brief"])
+    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
+    monkeypatch.setattr(
+        staff.drafter, "build_chat_model", lambda role, cfg, env=None: drafter_model
+    )
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("draft a brief")]},
+        config={"configurable": {"thread_id": "t3", "app_config": cfg}},
+    )
+    assert "drafted" in out["result"]
+
+
 def test_ops_node_runs_json_tool_request(monkeypatch):
     from staffd import staff
     from staffd.tools import shell

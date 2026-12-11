@@ -10,3 +10,13 @@ roles:
       - "ssh node-b *"
     write_roots: []
     external: []
+  researcher:
+    shell_allow: []
+    write_roots: []
+    external: []
+  drafter:
+    shell_allow: []
+    write_roots:
+      - "~/.xnch/chief-of-staff/drafts"
+      - "~/.xnch/chief-of-staff/briefings"
+    external: []

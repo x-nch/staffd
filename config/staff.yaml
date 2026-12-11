@@ -9,3 +9,9 @@ staff:
   ops:
     mission: "Run local checks, inspect services, report system state."
     model_role: ops
+  researcher:
+    mission: "Research questions with web search and the local knowledge base, citing sources."
+    model_role: researcher
+  drafter:
+    mission: "Draft artifacts into drafts/ and briefings/ for approval."
+    model_role: drafter

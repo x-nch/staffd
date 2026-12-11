@@ -1,7 +1,7 @@
 from langchain_core.runnables import RunnableConfig
 
 from ..config import AppConfig
-from ..models import build_chat_model
+from ..models import build_chat_model, invoke_with_resilience
 from ..state import StaffState
 from ..tools import rag_query, web_search
 from .tool_loop import run_tool_loop
@@ -34,5 +34,9 @@ def _validate(name: str, args: dict) -> str | None:
 def researcher_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
     model = build_chat_model("researcher", cfg.models)
+
+    def invoke(messages):
+        return invoke_with_resilience("researcher", cfg.models, messages, model=model)
+
     tools = {"web_search": web_search, "rag_query": rag_query}
-    return run_tool_loop(model, PROMPT, state.get("messages", []), tools, _validate)
+    return run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)

@@ -1,7 +1,6 @@
 import json
 from collections.abc import Callable
 
-from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
@@ -31,7 +30,7 @@ def parse_tool_call(text: str, allowed: frozenset[str]) -> tuple[str, dict] | No
 
 
 def run_tool_loop(
-    model: BaseChatModel,
+    invoke: Callable[[list[BaseMessage]], BaseMessage],
     prompt: str,
     messages: list[BaseMessage],
     tools: dict[str, BaseTool],
@@ -39,7 +38,7 @@ def run_tool_loop(
 ) -> dict:
     msgs = [SystemMessage(prompt), *messages]
     produced: list[BaseMessage] = []
-    reply = model.invoke(msgs)
+    reply = invoke(msgs)
     for _ in range(MAX_TOOL_ROUNDS):
         call = parse_tool_call(reply.content or "", frozenset(tools))
         if call is None:
@@ -58,6 +57,6 @@ def run_tool_loop(
         observation_msg = HumanMessage(f"Tool result: {observation}")
         msgs += [reply, observation_msg]
         produced += [reply, observation_msg]
-        reply = model.invoke(msgs)
+        reply = invoke(msgs)
     text = reply.content or ""
     return {"result": text, "messages": [*produced, AIMessage(text)]}

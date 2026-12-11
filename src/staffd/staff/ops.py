@@ -1,7 +1,7 @@
 from langchain_core.runnables import RunnableConfig
 
 from ..config import AppConfig
-from ..models import build_chat_model
+from ..models import build_chat_model, invoke_with_resilience
 from ..state import StaffState
 from ..tools import run_shell
 from .tool_loop import run_tool_loop
@@ -27,6 +27,10 @@ def _validate(name: str, args: dict) -> str | None:
 def ops_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
     model = build_chat_model("ops", cfg.models)
+
+    def invoke(messages):
+        return invoke_with_resilience("ops", cfg.models, messages, model=model)
+
     return run_tool_loop(
-        model, PROMPT, state.get("messages", []), {"run_shell": run_shell}, _validate
+        invoke, PROMPT, state.get("messages", []), {"run_shell": run_shell}, _validate
     )

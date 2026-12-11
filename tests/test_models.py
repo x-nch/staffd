@@ -1,11 +1,19 @@
 import json
+import logging
 
 import httpx
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+import staffd.models as models
 from staffd.config import ModelSpec, ModelsConfig, Provider
-from staffd.models import ConfigError, LlmStackChatModel, build_chat_model
+from staffd.models import (
+    ConfigError,
+    LlmStackChatModel,
+    ModelUnavailable,
+    build_chat_model,
+    invoke_with_resilience,
+)
 
 CFG = ModelsConfig(
     default_role="ops",
@@ -120,3 +128,70 @@ def test_generate_raises_on_http_error(mock_http):
     m = LlmStackChatModel(model_name="coder-14b", base_url="http://127.0.0.1:8765")
     with pytest.raises(httpx.HTTPStatusError):
         m.invoke([HumanMessage(content="hi")])
+
+
+class _Flaky:
+    def __init__(self, failures: int, answer: str = "ok"):
+        self.failures = failures
+        self.answer = answer
+        self.calls = 0
+
+    def invoke(self, messages):
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise RuntimeError("backend down")
+        return AIMessage(content=self.answer)
+
+
+class _Down:
+    def invoke(self, messages):
+        raise RuntimeError("backend down")
+
+
+def test_invoke_with_resilience_retries_then_succeeds(monkeypatch):
+    monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)
+    fake = _Flaky(failures=2)
+
+    out = invoke_with_resilience("ops", CFG, [HumanMessage("hi")], model=fake, env={})
+
+    assert out.content == "ok"
+    assert fake.calls == 3
+
+
+def test_invoke_with_resilience_falls_back_and_logs_event(monkeypatch, caplog):
+    monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)
+    fallback = _Flaky(failures=0, answer="local answer")
+    built: list[str] = []
+
+    def fake_build(role, cfg, env=None):
+        built.append(role)
+        return fallback
+
+    monkeypatch.setattr(models, "build_chat_model", fake_build)
+
+    with caplog.at_level(logging.WARNING, logger="staffd.models"):
+        out = invoke_with_resilience(
+            "supervisor", CFG, [HumanMessage("hi")], model=_Down(), env={}
+        )
+
+    assert out.content == "local answer"
+    assert built == ["supervisor-local"]
+    events = [r for r in caplog.records if r.message == "model_fallback"]
+    assert len(events) == 1
+    assert events[0].role == "supervisor"
+    assert events[0].fallback == "supervisor-local"
+
+
+def test_invoke_with_resilience_raises_model_unavailable(monkeypatch):
+    monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(models, "build_chat_model", lambda role, cfg, env=None: _Down())
+
+    with pytest.raises(ModelUnavailable):
+        invoke_with_resilience("supervisor", CFG, [HumanMessage("hi")], env={})
+
+
+def test_invoke_with_resilience_no_fallback_role_raises_model_unavailable(monkeypatch):
+    monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)
+
+    with pytest.raises(ModelUnavailable):
+        invoke_with_resilience("ops", CFG, [HumanMessage("hi")], model=_Down(), env={})

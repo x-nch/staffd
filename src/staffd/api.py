@@ -3,6 +3,7 @@ import logging
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -12,6 +13,7 @@ from pydantic import BaseModel
 from .config import load_config
 from .graph import build_graph
 from .logging import setup_logging
+from .models import ModelUnavailable
 from .tools import shell, workspace
 
 logger = logging.getLogger("staffd.api")
@@ -63,6 +65,14 @@ def create_app(
                 "workspace": cfg.staff["ops"].workspace,
             }
         }
+
+    @app.exception_handler(ModelUnavailable)
+    def _model_unavailable(request, exc: ModelUnavailable):
+        logger.warning("model_unavailable: %s", exc)
+        return JSONResponse(
+            status_code=503,
+            content={"detail": str(exc), "code": "model_unavailable"},
+        )
 
     def _shape(thread_id: str, out: dict) -> dict:
         interrupts = out.get("__interrupt__") or []

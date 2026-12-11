@@ -3,11 +3,16 @@ roles:
   ops:
     shell_allow:
       - "git status*"
-      - "git log*"
+      - "git log --oneline*"
+      - "git diff*"
       - "launchctl list*"
       - "ps aux*"
       - "df -h*"
-      - "ssh node-b *"
+      - "ssh node-b systemctl status *"
+      - "ssh node-b cat /var/log/*"
+      - "ssh node-b curl -s http://127.0.0.1:8765/health"
+      - "ssh node-b curl -s http://127.0.0.1:8765/v1/models"
+      - "ssh node-b ls *"
     write_roots: []
     external: []
   researcher:

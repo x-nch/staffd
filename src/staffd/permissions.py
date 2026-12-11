@@ -7,7 +7,20 @@ class PermissionDenied(Exception):
     pass
 
 
-_FORBIDDEN = (";", "&", "|", "`", "$(", ">", "<", "\\", "\n", "\r", "rm ")
+_FORBIDDEN = (
+    ";",
+    "&",
+    "|",
+    "`",
+    "$(",
+    ">",
+    "<",
+    "\\",
+    "\n",
+    "\r",
+    "rm ",
+    "--output",
+)
 
 
 def check_shell(policy: PermissionSet, command: str) -> None:

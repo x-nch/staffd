@@ -1,3 +1,5 @@
+import json
+
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
@@ -133,6 +135,68 @@ def test_ops_node_runs_json_tool_request(monkeypatch):
         isinstance(m, HumanMessage) and "hello from ops" in m.content for m in persisted
     )
     assert persisted[-1].content == "the check printed hello"
+
+
+def test_ops_node_reports_permission_denied_instead_of_raising(monkeypatch):
+    from staffd import staff
+    from staffd.tools import shell
+
+    shell.configure_permissions(
+        PermissionsConfig(roles={"ops": PermissionSet(shell_allow=["echo *"])})
+    )
+    tool_reply = '{"tool": "run_shell", "args": {"command": "whoami", "role": "ops"}}'
+    seen: list = []
+
+    class _Recording(_Scripted):
+        def invoke(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super().invoke(messages, *args, **kwargs)
+
+    ops_model = _Recording(
+        responses=[AIMessage(content=tool_reply), AIMessage(content="could not run whoami")]
+    )
+    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+
+    out = staff.ops.ops_node(
+        {"messages": [HumanMessage("run whoami")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+
+    assert out["result"] == "could not run whoami"
+    assert any(
+        isinstance(m, HumanMessage) and "permission denied" in m.content for m in seen[1]
+    )
+
+
+def test_ops_node_reports_tool_error_instead_of_raising(monkeypatch):
+    from staffd import staff
+    from staffd.tools import shell
+
+    shell.configure_permissions(
+        PermissionsConfig(roles={"ops": PermissionSet(shell_allow=["echo *"])})
+    )
+    tool_reply = json.dumps(
+        {"tool": "run_shell", "args": {"command": "echo 'unclosed", "role": "ops"}}
+    )
+    seen: list = []
+
+    class _Recording(_Scripted):
+        def invoke(self, messages, *args, **kwargs):
+            seen.append(messages)
+            return super().invoke(messages, *args, **kwargs)
+
+    ops_model = _Recording(
+        responses=[AIMessage(content=tool_reply), AIMessage(content="the check failed")]
+    )
+    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+
+    out = staff.ops.ops_node(
+        {"messages": [HumanMessage("run the check")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+
+    assert out["result"] == "the check failed"
+    assert any(isinstance(m, HumanMessage) and "tool error" in m.content for m in seen[1])
 
 
 def test_ops_node_rejects_invalid_tool_args(monkeypatch):

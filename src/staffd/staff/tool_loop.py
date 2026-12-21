@@ -10,7 +10,7 @@ from ..permissions import PermissionDenied
 
 logger = logging.getLogger("staffd.tool_loop")
 
-MAX_TOOL_ROUNDS = 4
+MAX_TOOL_ROUNDS = 6
 MAX_HISTORY_CHARS = 12000
 
 

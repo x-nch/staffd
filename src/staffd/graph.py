@@ -4,7 +4,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from .config import AppConfig
 from .approvals import approval_node
-from .staff import drafter, executor, ops, researcher, reviewer
+from .staff import drafter, executor, ops, post_ideator, researcher, reviewer
 from .state import StaffState
 from .supervisor import supervisor_node
 
@@ -26,7 +26,14 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
     g.add_node("executor", executor.executor_node)
     g.add_node("reviewer", reviewer.reviewer_node)
     g.add_node("approval", approval_node)
-    g.add_edge(START, "supervisor")
+    g.add_node("post-ideator", post_ideator.post_ideator_node)
+    nodes = {name: name for name in ("supervisor", "ops", "researcher", "drafter", "executor", "reviewer", "post-ideator")}
+
+    def entry(state: StaffState) -> str:
+        direct = state.get("direct_agent")
+        return direct if direct in nodes else "supervisor"
+
+    g.add_conditional_edges(START, entry, nodes)
     g.add_conditional_edges(
         "supervisor",
         route,
@@ -39,7 +46,7 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
             "FINISH": END,
         },
     )
-    for name in ("ops", "researcher", "drafter", "executor", "reviewer"):
+    for name in ("ops", "researcher", "drafter", "executor", "reviewer", "post-ideator"):
         g.add_conditional_edges(
             name, route_staff, {"approval": "approval", "supervisor": "supervisor"}
         )

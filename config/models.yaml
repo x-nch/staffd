@@ -85,3 +85,12 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000}
     requires: {min_context: 8192}
+
+  post-ideator:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}

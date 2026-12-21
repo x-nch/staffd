@@ -370,10 +370,11 @@ def create_app(
     @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
     def run(req: RunRequest):
         logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
+        entry_state: dict = {"messages": [HumanMessage(req.message)]}
+        if req.agent and req.agent != "supervisor" and req.agent in cfg.staff:
+            entry_state["direct_agent"] = req.agent
         if req.mode == "sync":
-            out = graph.invoke(
-                {"messages": [HumanMessage(req.message)]}, config=_cfg(req.thread_id)
-            )
+            out = graph.invoke(entry_state, config=_cfg(req.thread_id))
             response = _shape(req.thread_id, out)
             return JSONResponse(status_code=200, content=response)
         job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)

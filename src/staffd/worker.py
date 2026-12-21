@@ -211,10 +211,13 @@ class WorkerPool:
 
     def _invoke(self, job: Job) -> dict:
         """Run the graph once; a failed invocation raises so it can be retried."""
-        return self.graph.invoke(
-            {"messages": [HumanMessage(job.prompt)]},
-            config=self.config_for(job.thread_id),
-        )
+        config = self.config_for(job.thread_id)
+        state: dict = {"messages": [HumanMessage(job.prompt)]}
+        staff = getattr(config["configurable"].get("app_config"), "staff", {}) or {}
+        if job.agent and job.agent != "supervisor" and job.agent in staff:
+            # A job addressed to one staff role runs it directly - no routing luck.
+            state["direct_agent"] = job.agent
+        return self.graph.invoke(state, config=config)
 
     def _finish(self, job: Job, out: dict) -> None:
         interrupts = out.get("__interrupt__") or []

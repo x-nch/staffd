@@ -1,74 +1,91 @@
 roles:
-  supervisor: {shell_allow: [], write_roots: [], external: []}
+  supervisor:
+    shell_allow: []
+    write_roots: []
+    external: []
   ops:
     shell_allow:
-      - "git status*"
-      - "git log --oneline*"
-      - "git diff*"
-      - "launchctl list*"
-      - "ps aux*"
-      - "ls ~/to-post*"
-      - "cat ~/to-post/*"
-      - "df -h*"
-      - "ssh node-b systemctl status *"
-      - "ssh node-b cat /var/log/*"
-      - "ssh node-b curl -s http://127.0.0.1:8765/health"
-      - "ssh node-b curl -s http://127.0.0.1:8765/v1/models"
-      - "ssh node-b ls *"
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - launchctl list*
+    - ps aux*
+    - ls ~/to-post*
+    - cat /Users/xnch/to-post/*
+    - df -h*
+    - ssh node-b systemctl status *
+    - ssh node-b cat /var/log/*
+    - ssh node-b curl -s http://127.0.0.1:8765/health
+    - ssh node-b curl -s http://127.0.0.1:8765/v1/models
+    - ssh node-b ls *
     write_roots: []
     external: []
     fleet:
       shell_allow:
-        - "df -h*"
-        - "uptime*"
-        - "free -h*"
-        - "systemctl status *"
-        - "docker ps*"
-        - "git status*"
+      - df -h*
+      - uptime*
+      - free -h*
+      - systemctl status *
+      - docker ps*
+      - git status*
   researcher:
     shell_allow: []
     write_roots: []
     external: []
   drafter:
     shell_allow:
-      - "cat ~/to-post/*"
-      - "ls ~/to-post*"
+    - cat /Users/xnch/to-post/*
+    - ls ~/to-post*
     write_roots:
-      - "~/.xnch/chief-of-staff/drafts"
-      - "~/.xnch/chief-of-staff/briefings"
-      - "~/to-post"
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    - ~/to-post
     external: []
   executor:
     shell_allow:
-      - "git status*"
-      - "git log --oneline*"
-      - "git diff*"
-      - "ls *"
-      - "df -h*"
-      - "ps aux*"
-      - "ssh node-b systemctl status *"
-      - "ssh node-b ls *"
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - ssh node-b systemctl status *
+    - ssh node-b ls *
     write_roots:
-      - "~/.xnch/chief-of-staff/drafts"
-      - "~/.xnch/chief-of-staff/briefings"
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
     external: []
     fleet:
       shell_allow:
-        - "git status*"
-        - "git log --oneline*"
-        - "ls *"
+      - git status*
+      - git log --oneline*
+      - ls *
   reviewer:
     shell_allow:
-      - "git status*"
-      - "git log --oneline*"
-      - "git diff*"
-      - "ls *"
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
     write_roots: []
+    external: []
+  post-ideator:
+    shell_allow:
+    - ls -t /Users/xnch/to-post*
+    - cat /Users/xnch/to-post/*
+    write_roots:
+    - ~/to-post
     external: []
 hosts:
   defaults:
-    node-a: {address: 192.168.1.10}
-    node-b: {address: 192.168.50.2, jump: x-nch@192.168.1.10}
+    node-a:
+      address: 192.168.1.10
+    node-b:
+      address: 192.168.50.2
+      jump: x-nch@192.168.1.10
   roles:
-    ops: [node-a, node-b]
-    executor: [node-a, node-b]
+    ops:
+    - node-a
+    - node-b
+    executor:
+    - node-a
+    - node-b

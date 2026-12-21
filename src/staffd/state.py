@@ -11,6 +11,7 @@ class StaffState(TypedDict, total=False):
     result: str
     pending_approval: dict | None
     dispatch_depth: int
+    direct_agent: str
 
 
 def final_result(out: dict) -> str:

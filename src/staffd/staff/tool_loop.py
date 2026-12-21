@@ -63,6 +63,14 @@ def parse_tool_call(text: str, allowed: frozenset[str]) -> tuple[str, dict] | No
     return None
 
 
+def parse_attempted_tool(text: str) -> str | None:
+    """Best-effort tool name from a tool-call-shaped reply, even if unknown."""
+    for data in _json_objects(text.strip()):
+        if isinstance(data, dict) and isinstance(data.get("tool"), str):
+            return data["tool"]
+    return None
+
+
 def _json_objects(text: str):
     """Yield every JSON value embedded in the text, outermost-first."""
     decoder = json.JSONDecoder()
@@ -116,7 +124,18 @@ def run_tool_loop(
     for _ in range(MAX_TOOL_ROUNDS):
         call = parse_tool_call(reply.content or "", frozenset(tools))
         if call is None:
-            break
+            attempted = parse_attempted_tool(reply.content or "")
+            if attempted is None:
+                break
+            available = ", ".join(sorted(tools))
+            correction = HumanMessage(
+                f"Tool result: unknown tool {attempted!r}; available tools: {available}. "
+                "Reply with one of the available tool names or a final answer."
+            )
+            msgs += [reply, correction]
+            produced += [reply, correction]
+            reply = invoke(msgs)
+            continue
         name, args = call
         reason = validate(name, args)
         if reason is not None:
@@ -140,7 +159,10 @@ def run_tool_loop(
         msgs += [reply, observation_msg]
         produced += [reply, observation_msg]
         reply = invoke(msgs)
-    if parse_tool_call(reply.content or "", frozenset(tools)) is not None:
+    if (
+        parse_tool_call(reply.content or "", frozenset(tools)) is not None
+        or parse_attempted_tool(reply.content or "") is not None
+    ):
         # Ran out of rounds while the model still wants a tool: never hand raw
         # tool-call JSON back as the final answer (the graph would route it back
         # to the same staff member and loop).

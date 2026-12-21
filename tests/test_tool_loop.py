@@ -184,3 +184,20 @@ def test_merge_toolset_tools_refuses_shadowing():
     assert set(merged) == {"a", "c"}
     assert set(extra) == {"c"}
     assert merged["a"] is a          # builtin wins over a shadowing toolset tool
+
+
+def test_unknown_tool_name_gets_corrective_feedback():
+    model = _Scripted(['{"tool": "exec", "args": {"command": "ls"}}', _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "unknown tool" in m.content and "echo" in m.content
+        for m in out["messages"]
+    )
+
+
+def test_unknown_tool_is_never_returned_as_the_answer():
+    model = _Scripted(['{"tool": "exec", "args": {}}'] * 10)
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"].startswith("stopped after the tool-round limit")
+    assert parse_tool_call(out["result"], frozenset({"echo"})) is None

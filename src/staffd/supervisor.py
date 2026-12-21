@@ -19,7 +19,10 @@ PROMPT = (
     "You are the supervisor of a staff of agents. Choose which staff member handles the user's request: "
     f"{ROSTER}. Reply with exactly one staff name, or FINISH if the work is done. "
     'You can load a skill with {"tool": "load_skill", "args": {"name": "<skill>"}}. '
-    'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}.'
+    'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}. '
+    "After a dispatch the result arrives as a Tool result message: keep going with it. "
+    "Never answer with a status like 'I will wait' - do not finish until you have the "
+    "sub-agent's actual deliverable and can report it (including any file path written)."
 )
 
 

@@ -7,6 +7,7 @@ from ..tools import write_draft
 from .tool_loop import merge_toolset_tools, run_tool_loop
 
 PROMPT = (
+    "You have exactly these tools: write_draft. Never invent tool names; if you need to read a file, say so and stop. "
     "You are the drafter staff member. You can save drafts with write_draft. To save a "
     'draft, reply with ONLY a JSON object of the form {"tool": "write_draft", "args": '
     '{"slug": "<short-kebab-slug>", "content": "<markdown body>", "role": "drafter", '

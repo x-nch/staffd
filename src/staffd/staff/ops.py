@@ -14,6 +14,7 @@ from .tool_loop import run_tool_loop
 logger = logging.getLogger(__name__)
 
 PROMPT = (
+    "You have exactly these tools: run_shell, fleet_exec. Never invent tool names. "
     "You are the ops staff member. You can run allow-listed local shell checks with role='ops' "
     "and allow-listed commands on fleet hosts. "
     "To run a local check, reply with ONLY a JSON object of the form "

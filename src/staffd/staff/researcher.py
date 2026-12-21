@@ -13,6 +13,7 @@ from .tool_loop import run_tool_loop
 logger = logging.getLogger(__name__)
 
 PROMPT = (
+    "Use exactly the tool names listed below. Never invent tool names. "
     "You are the researcher staff member. You can search the web with web_search and the "
     "local knowledge base with rag_query. To use a tool, reply with ONLY a JSON object of "
     'the form {"tool": "web_search", "args": {"query": "<query>"}} or '

@@ -2,7 +2,7 @@ default_role: ops
 roles:
   supervisor:
     provider: llm-stack
-    model: ornith
+    model: qwen3-14b
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: [supervisor-local]
@@ -10,7 +10,7 @@ roles:
     requires: {min_context: 8192}
   supervisor-local:
     provider: llm-stack
-    model: qwen3-14b
+    model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null

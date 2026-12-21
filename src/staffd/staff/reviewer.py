@@ -7,6 +7,7 @@ from ..tools import run_shell
 from .tool_loop import merge_toolset_tools, run_tool_loop
 
 PROMPT = (
+    "You have exactly these tools: run_shell. Never invent tool names. "
     "You are the reviewer staff member. You critique work before it ships: read the diff, "
     "the files and the test output, then give a verdict. You can run allow-listed "
     "read-only local commands with run_shell. "

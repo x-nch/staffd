@@ -53,15 +53,18 @@ def _write_minimal(tmp_path):
     (tmp_path / "permissions.yaml").write_text(yaml.safe_dump({"roles": {}}))
 
 
-def _load(tmp_path, models=None, permissions=None, mcp=None):
+def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None):
     import yaml
 
     from staffd.config import load_config
 
+    tmp_path.mkdir(parents=True, exist_ok=True)
     if models is None:
         models = {"default_role": "a", "roles": {}}
     if mcp is not None:
         (tmp_path / "mcp.yaml").write_text(yaml.safe_dump(mcp))
+    if toolsets is not None:
+        (tmp_path / "toolsets.yaml").write_text(yaml.safe_dump(toolsets))
     (tmp_path / "models.yaml").write_text(yaml.safe_dump(models))
     (tmp_path / "staff.yaml").write_text(
         yaml.safe_dump(
@@ -159,6 +162,26 @@ def test_mcp_servers_parse_and_default(tmp_path):
 
 def test_no_mcp_file_is_empty(tmp_path):
     assert _load(tmp_path).mcp.servers == []
+
+
+def test_toolsets_parse_and_default(tmp_path):
+    cfg = _load(tmp_path, toolsets={
+        "toolsets": {
+            "research": {
+                "python": ["staffd.tools.workspace:write_draft"],
+                "bash": [{"name": "disk", "command": "df -h {path}",
+                          "params": {"path": {"type": "string"}}}],
+                "mcp": ["ddg__search"],
+            },
+        },
+        "agents": {"roles": {"researcher": ["research"]}},
+    })
+    ts = cfg.toolsets.toolsets["research"]
+    assert ts.python == ["staffd.tools.workspace:write_draft"]
+    assert ts.bash[0].params["path"].required is True
+    assert cfg.toolsets.agents.roles["researcher"] == ["research"]
+    # no file -> empty
+    assert _load(tmp_path / "other").toolsets.toolsets == {}
 
 
 def test_real_config_grants_no_python_pytest_allowlist():

@@ -1,0 +1,66 @@
+# Example toolsets for staffd - NOT loaded by default.
+# staffd reads config/toolsets.yaml only; copy this file to enable:
+#   cp config/toolsets.yaml.example config/toolsets.yaml
+# Changes are picked up with POST /admin/reload (bearer token required).
+#
+# A toolset bundles three kinds of tools:
+#   python - "module:function" refs. The attribute must be a BaseTool or a
+#            no-arg factory returning one. This is operator-controlled code:
+#            only list modules you trust - the model cannot add refs.
+#   bash   - named shell tools built from a command template. Every run goes
+#            through the shell policy of the role the toolset is assigned to
+#            (permissions.yaml: shell_allow allow-list, forbidden tokens,
+#            60 s timeout, 8,000-char output cap).
+#   mcp    - "server__tool" names of tools exposed by servers in mcp.yaml.
+#            Classification is unchanged: approval-classified tools still
+#            interrupt the job and wait for POST /resume.
+#
+# agents.roles assigns toolsets to staff roles. A role may list several
+# toolsets: tools merge in listed order and the first definition of a name
+# wins (duplicates are logged and ignored). Toolset tools never shadow a
+# staff node's builtin or MCP tool of the same name - the existing tool keeps
+# the name and the toolset entry is skipped with a warning.
+
+toolsets:
+  research:
+    # Python tools are imported from installed packages.
+    python:
+      - staffd.tools.web:web_search
+      - staffd.tools.web:rag_query
+
+    # MCP tools: "<server name>__<tool name>", exactly as in GET /mcp.
+    # A name that is not registered (server disabled or failed to start)
+    # is logged and skipped.
+    mcp:
+      - fetch__fetch
+
+  ops_checks:
+    # Bash tools: name, description, command template, and every {param} the
+    # template uses must be declared under params. Values are substituted
+    # with str.format, then the command runs as the assigned role - here
+    # `ops`, whose shell_allow in permissions.yaml already covers
+    # `df -h*` and `git log --oneline*`.
+    bash:
+      - name: disk_usage
+        description: Show free disk space for a path.
+        command: df -h {path}
+        params:
+          path:
+            type: string        # string | integer | number | boolean
+            required: true
+            description: Path to inspect.
+      - name: git_log
+        description: Show recent commits for a repo.
+        command: git log --oneline -n {count}
+        params:
+          count: {type: integer, required: true, description: Number of commits.}
+        # An undeclared {placeholder} is a config error for that entry.
+    mcp:
+      - ddg__search
+
+# Roles with no entry get no toolset tools. Assigning an unknown toolset name
+# is a configuration error: startup fails and a reload returns 422.
+agents:
+  roles:
+    researcher: [research]
+    ops: [ops_checks]

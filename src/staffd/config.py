@@ -122,6 +122,34 @@ class SkillsConfig(BaseModel):
     max_chars: int = 8000
 
 
+class BashParam(BaseModel):
+    type: str = "string"          # string | integer | number | boolean
+    required: bool = True
+    description: str = ""
+
+
+class BashToolSpec(BaseModel):
+    name: str
+    description: str = ""
+    command: str                                  # "df -h {path}"
+    params: dict[str, BashParam] = Field(default_factory=dict)
+
+
+class ToolsetSpec(BaseModel):
+    python: list[str] = Field(default_factory=list)      # "module:function"
+    bash: list[BashToolSpec] = Field(default_factory=list)
+    mcp: list[str] = Field(default_factory=list)         # "server__tool"
+
+
+class ToolsetAssignments(BaseModel):
+    roles: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class ToolsetsConfig(BaseModel):
+    toolsets: dict[str, ToolsetSpec] = Field(default_factory=dict)
+    agents: ToolsetAssignments = Field(default_factory=ToolsetAssignments)
+
+
 class StaffSpec(BaseModel):
     mission: str
     model_role: str
@@ -143,6 +171,7 @@ class AppConfig(BaseModel):
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    toolsets: ToolsetsConfig = Field(default_factory=ToolsetsConfig)
 
 
 def _load_yaml(path: Path) -> dict:
@@ -173,6 +202,10 @@ def load_config(config_dir: Path) -> AppConfig:
     if mcp_path.exists():
         mcp = McpConfig(**_load_yaml(mcp_path))
     skills = SkillsConfig(**staff_raw.get("skills", {}))
+    toolsets = ToolsetsConfig()
+    if (p := config_dir / "toolsets.yaml").exists():
+        raw = _load_yaml(p)
+        toolsets = ToolsetsConfig(**raw) if isinstance(raw, dict) else ToolsetsConfig()
     return AppConfig(
         staff=staff,
         models=models,
@@ -182,4 +215,5 @@ def load_config(config_dir: Path) -> AppConfig:
         schedules=schedules,
         mcp=mcp,
         skills=skills,
+        toolsets=toolsets,
     )

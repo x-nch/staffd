@@ -1,4 +1,7 @@
+import logging
+
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 
 from ..config import AppConfig
 from ..models import invoke_with_resilience
@@ -7,6 +10,8 @@ from ..tools import run_shell
 from ..tools.fleet import fleet_exec_tool
 from ..approvals import pending_from_tool_loop
 from .tool_loop import run_tool_loop
+
+logger = logging.getLogger(__name__)
 
 PROMPT = (
     "You are the ops staff member. You can run allow-listed local shell checks with role='ops' "
@@ -43,12 +48,33 @@ def _validate(name: str, args: dict) -> str | None:
 
 def ops_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
+    configured: dict[str, BaseTool] = (
+        config["configurable"].get("toolset_tools", {}).get("ops", {})
+    )
+    tools: dict[str, BaseTool] = {"run_shell": run_shell, "fleet_exec": fleet_exec_tool}
+    toolset_tools: dict[str, BaseTool] = {}
+    for name, tool in configured.items():
+        if name in tools:
+            # Shadowing a builtin would also skip its role check in _validate.
+            logger.warning("toolset tool %r shadows a builtin tool; skipping", name)
+            continue
+        toolset_tools[name] = tool
+    tools = {**tools, **toolset_tools}
 
     def invoke(messages):
         return invoke_with_resilience("ops", cfg.models, messages)
 
-    tools = {"run_shell": run_shell, "fleet_exec": fleet_exec_tool}
-    out = run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)
+    def validate(name: str, args: dict) -> str | None:
+        if name in toolset_tools:
+            return None  # toolset tools validate args against their own schema
+        return _validate(name, args)
+
+    prompt = PROMPT
+    if toolset_tools:
+        prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(
+            f"{name} - {tool.description}" for name, tool in toolset_tools.items()
+        )
+    out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
     pending = pending_from_tool_loop(out)
     out.pop("approval", None)
     return {**out, "pending_approval": pending} if pending else out

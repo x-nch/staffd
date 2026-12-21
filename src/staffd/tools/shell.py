@@ -3,15 +3,24 @@ import subprocess
 
 from langchain_core.tools import tool
 
-from ..config import PermissionsConfig
+from ..config import PermissionSet, PermissionsConfig
 from ..permissions import PermissionDenied, check_shell
 
-_permissions: PermissionsConfig | None = None
+_permissions: PermissionsConfig | PermissionSet | None = None
 
 
-def configure_permissions(perms: PermissionsConfig) -> None:
+def configure_permissions(perms: PermissionsConfig | PermissionSet) -> None:
+    """Configure the shell policy; a bare PermissionSet applies to every role."""
     global _permissions
     _permissions = perms
+
+
+def _policy_for(role: str) -> PermissionSet | None:
+    if isinstance(_permissions, PermissionSet):
+        return _permissions
+    if _permissions is None:
+        return None
+    return _permissions.roles.get(role)
 
 
 @tool
@@ -19,7 +28,7 @@ def run_shell(command: str, role: str) -> str:
     """Run an allow-listed local shell command as a staff role."""
     if _permissions is None:
         raise RuntimeError("permissions not configured")
-    policy = _permissions.roles.get(role)
+    policy = _policy_for(role)
     if policy is None:
         raise PermissionDenied(f"unknown role: {role!r}")
     check_shell(policy, command)

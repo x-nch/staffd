@@ -294,3 +294,68 @@ approval node, which writes `drafts/<slug>.md` with `Status: pending approval` a
 tool exactly once through `McpRegistry.execute_approved`; anything else marks the draft rejected and
 nothing runs. Forbidden tools (LinkedIn `send_message` / `connect_with_person` shapes) are never
 registered and can never reach the approval node.
+
+## Toolsets
+
+`config/toolsets.yaml` declares reusable tool bundles and assigns them to staff
+roles. The file is optional - `config/toolsets.yaml.example` documents the
+format with a commented, ready-to-copy example and is not loaded.
+
+```yaml
+toolsets:
+  research:
+    python: [staffd.tools.web:web_search]
+    bash:
+      - name: disk_usage
+        description: Show free disk space for a path.
+        command: df -h {path}
+        params:
+          path: {type: string, required: true, description: Path to inspect.}
+    mcp: [fetch__fetch]
+agents:
+  roles:
+    researcher: [research]
+```
+
+| Kind | Entry | Resolves to |
+|---|---|---|
+| `python` | `"module:function"` | A `BaseTool` attribute, or a no-arg factory returning one |
+| `bash` | `{name, description, command, params}` | A named tool that renders `{param}` placeholders into `command` and runs it |
+| `mcp` | `"server__tool"` | An MCP tool registered from a `mcp.yaml` server (names as in `GET /mcp`) |
+
+**Precedence.** Within a toolset the kinds merge in the order `python`, `bash`,
+`mcp`, and the first definition of a name wins. A role assigned several
+toolsets merges them in listed order, first name wins (duplicates logged and
+ignored). Toolset tools never shadow a staff node's builtin or MCP tool: the
+existing tool keeps the name and the toolset entry is skipped with a warning.
+
+**Failure handling.** An assignment naming an unknown toolset is a
+configuration error (startup fails, reload returns 422). A single broken entry
+- bad python ref, undeclared `{placeholder}`, MCP tool not available - is
+logged and skipped; it never kills startup.
+
+**Safety rules:**
+
+- **bash runs through the role's shell policy.** Each bash tool executes via
+  `run_shell` as the role the toolset is assigned to, so that role's
+  `shell_allow` allow-list, forbidden-token check (`;`, `&`, `|`, `$(`, `>`,
+  `<`, `..` ...), 60 s timeout and 8,000-char output cap in
+  `config/permissions.yaml` all apply. A denied command returns
+  `permission denied: <command>` and nothing runs.
+- **MCP approvals still interrupt.** An MCP tool keeps its classification from
+  `mcp.yaml` when reached through a toolset: approval-classified tools raise
+  `ApprovalRequired`, write the pending draft and interrupt the job until an
+  affirmative `POST /resume`.
+- **python tools come only from operator config.** Refs are imported from
+  `toolsets.yaml`, which is operator-owned - the model can never add one. Only
+  list modules you trust; a factory must return a `BaseTool`.
+
+**Reload semantics.** `POST /admin/reload` (bearer token, like every route
+except `/health`) re-reads only `toolsets.yaml`, rebuilds the registry and
+swaps it in for new runs; in-flight jobs keep the tools they started with
+(the tool config is resolved when a job begins executing, not when it is
+submitted). On any load or build failure it returns 422 and the old registry
+keeps serving. Deleting the file reloads to "no toolsets"; an empty or non-mapping
+file is rejected (422) rather than silently treated as empty. MCP-backed
+toolsets are resolved again after the MCP servers start, so they pick up tools
+that only exist once the servers are up.

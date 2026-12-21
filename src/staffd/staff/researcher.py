@@ -1,3 +1,5 @@
+import logging
+
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
@@ -7,6 +9,8 @@ from ..state import StaffState
 from ..tools import rag_query, web_search
 from ..approvals import pending_from_tool_loop
 from .tool_loop import run_tool_loop
+
+logger = logging.getLogger(__name__)
 
 PROMPT = (
     "You are the researcher staff member. You can search the web with web_search and the "
@@ -36,13 +40,29 @@ def _validate(name: str, args: dict) -> str | None:
 def researcher_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
     mcp_tools: dict[str, BaseTool] = config["configurable"].get("mcp_tools") or {}
+    configured: dict[str, BaseTool] = (
+        config["configurable"].get("toolset_tools", {}).get("researcher", {})
+    )
+    tools: dict[str, BaseTool] = {
+        "web_search": web_search,
+        "rag_query": rag_query,
+        **mcp_tools,
+    }
+    toolset_tools: dict[str, BaseTool] = {}
+    for name, tool in configured.items():
+        if name in tools:
+            # Shadowing an existing tool would also skip its role check in _validate.
+            logger.warning("toolset tool %r shadows an existing tool; skipping", name)
+            continue
+        toolset_tools[name] = tool
+    tools = {**tools, **toolset_tools}
 
     def invoke(messages):
         return invoke_with_resilience("researcher", cfg.models, messages)
 
     def validate(name: str, args: dict) -> str | None:
-        if name in mcp_tools:
-            return None  # MCP tools validate args against their own input schema
+        if name in mcp_tools or name in toolset_tools:
+            return None  # these validate args against their own input schema
         return _validate(name, args)
 
     prompt = PROMPT
@@ -50,7 +70,10 @@ def researcher_node(state: StaffState, config: RunnableConfig) -> dict:
         prompt += " You can also call these MCP tools the same JSON way: " + "; ".join(
             f"{name} - {tool.description}" for name, tool in mcp_tools.items()
         )
-    tools = {"web_search": web_search, "rag_query": rag_query, **mcp_tools}
+    if toolset_tools:
+        prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(
+            f"{name} - {tool.description}" for name, tool in toolset_tools.items()
+        )
     out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
     pending = pending_from_tool_loop(out)
     out.pop("approval", None)

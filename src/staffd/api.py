@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated
 
+import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from langchain_core.messages import HumanMessage
@@ -19,7 +20,7 @@ from langgraph.types import Command
 from pydantic import BaseModel
 
 from . import metrics
-from .config import ScheduleEntry, load_config
+from .config import ScheduleEntry, ToolsetsConfig, load_config
 from .graph import build_graph
 from .jobs import JobStatus, JobStore
 from .logging import setup_logging
@@ -29,11 +30,29 @@ from .scheduler import Scheduler
 from .state import final_result
 from .skills import discover_skills
 from .tools import fleet, shell, workspace
+from .toolsets import ToolsetError, ToolsetRegistry
 from .worker import WorkerPool
 
 logger = logging.getLogger("staffd.api")
 
 _TICK_SECONDS = 30
+
+
+def _load_toolsets(config_dir: Path) -> ToolsetsConfig:
+    """Read only ``toolsets.yaml`` from the config dir (the reload unit).
+
+    A missing file means "no toolsets" (an empty config); a file that exists
+    but is empty or not a mapping is a mistake and raises, so a reload never
+    silently swaps in an empty registry because the file was truncated.
+    """
+    path = config_dir / "toolsets.yaml"
+    if not path.exists():
+        return ToolsetsConfig()
+    raw = yaml.safe_load(path.read_text())
+    if not isinstance(raw, dict):
+        got = "an empty file" if raw is None else type(raw).__name__
+        raise ValueError(f"{path} must contain a mapping, got {got}")
+    return ToolsetsConfig(**raw)
 
 
 def require_token(
@@ -121,6 +140,9 @@ def create_app(
         try:
             if mcp_enabled:
                 registry.start()
+                # MCP tools exist only after the servers start; resolve toolsets
+                # again so MCP-backed toolsets get their tools at startup.
+                _install_toolsets(cfg.toolsets)
             pool.start()
             if scheduler is not None:
                 def _tick_forever() -> None:
@@ -151,6 +173,24 @@ def create_app(
     app.state.config = cfg
     app.state.checkpointer = checkpointer
     app.state.graph = graph
+
+    def _install_toolsets(toolsets_cfg: ToolsetsConfig) -> ToolsetRegistry:
+        """Build a registry and swap it in for new runs, keeping the old one intact.
+
+        ``app.state.toolset_tools`` is the dict ``_cfg`` hands to each invocation;
+        replacing it (never mutating it) is what lets in-flight jobs keep the
+        tools they captured when they started.
+        """
+        fresh = ToolsetRegistry(toolsets_cfg, registry.tools())
+        fresh.build()
+        # Compute both sides first, then assign, so a reader never sees a
+        # registry and tool dict from different builds.
+        per_role = {role: fresh.tools_for(role) for role in cfg.staff}
+        app.state.toolsets = fresh
+        app.state.toolset_tools = per_role
+        return fresh
+
+    _install_toolsets(cfg.toolsets)
 
     def _run_subgraph(agent: str, prompt: str, parent_cfg: dict) -> str:
         thread = f"{parent_cfg.get('thread_id', 'main')}:sub:{uuid.uuid4().hex[:8]}"
@@ -183,6 +223,7 @@ def create_app(
                 "workspace": cfg.staff["ops"].workspace,
                 "mcp_tools": registry.tools(),
                 "mcp_registry": registry,
+                "toolset_tools": app.state.toolset_tools,
                 "skills": skills,
                 "dispatch_runner": _run_subgraph,
                 "dispatch_depth": 0,
@@ -299,6 +340,31 @@ def create_app(
         return {
             "servers": sorted({name.split("__", 1)[0] for name in tools}),
             "tools": sorted(tools),
+        }
+
+    @app.post("/admin/reload", dependencies=[Depends(require_token)])
+    def admin_reload() -> dict:
+        """Re-read toolsets.yaml and swap the registry for new runs.
+
+        Only ``toolsets.yaml`` is re-read. On a load or build failure nothing
+        is swapped: the old registry keeps serving. The swapped registry is the
+        only authority for toolset tools - ``app.state.config.toolsets`` is
+        deliberately left alone, since in-flight jobs share that object.
+        """
+        try:
+            toolsets_cfg = _load_toolsets(config_dir)
+            fresh = _install_toolsets(toolsets_cfg)
+        except (ToolsetError, ValueError, OSError, yaml.YAMLError) as exc:
+            # pydantic.ValidationError is a ValueError, so this also covers a
+            # malformed toolsets.yaml.
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "toolsets": sorted(toolsets_cfg.toolsets),
+            "tools": sorted(fresh.all_tools()),
+            "roles": {
+                role: len(fresh.tools_for(role))
+                for role in sorted(toolsets_cfg.agents.roles)
+            },
         }
 
     @app.post("/run", status_code=202, dependencies=[Depends(require_token)])

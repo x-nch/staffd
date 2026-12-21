@@ -3,3 +3,7 @@ schedules:
   - {name: inbox-scan, cron: "30 12 * * *", agent: chief-of-staff, prompt: "Run the inbox triage workflow.", misfire_policy: run_once, enabled: false}
   - {name: weekly-review, cron: "0 18 * * 0", agent: chief-of-staff, prompt: "Run the weekly review workflow.", misfire_policy: skip, enabled: false}
   - {name: session-consolidate, cron: "0 */9 * * *", agent: chief-of-staff, prompt: "Consolidate recent opencode sessions into the session digest.", misfire_policy: run_once, enabled: false}
+  # Headless opencode agents pending migration (enable only after one verified run,
+  # then retire the matching launchd job: com.xnch.post-ideator / com.xnch.night-shift).
+  - {name: post-ideator, cron: "0 9 * * *", agent: post-ideator, prompt: "Draft today's post ideas from the progress digest into ~/to-post. Drafts only; never post.", misfire_policy: run_once, enabled: false}
+  - {name: night-shift, cron: "15 * * * *", agent: night-shift, prompt: "Work one backlog item from the night-shift queue. Local actions only; queue drafts for morning approval.", misfire_policy: skip, enabled: false}

@@ -3,11 +3,12 @@ from langchain_core.runnables import RunnableConfig
 from ..config import AppConfig
 from ..models import invoke_with_resilience
 from ..state import StaffState
-from ..tools import write_draft
+from ..tools import run_shell, write_draft
 from .tool_loop import merge_toolset_tools, run_tool_loop
 
 PROMPT = (
-    "You have exactly these tools: write_draft. Never invent tool names; if you need to read a file, say so and stop. "
+    "You have exactly these tools: write_draft, run_shell. Never invent tool names. "
+    "You can read files with run_shell limited to your shell allowlist. "
     "You are the drafter staff member. You can save drafts with write_draft. To save a "
     'draft, reply with ONLY a JSON object of the form {"tool": "write_draft", "args": '
     '{"slug": "<short-kebab-slug>", "content": "<markdown body>", "role": "drafter", '
@@ -20,6 +21,13 @@ PROMPT = (
 
 
 def _validate(name: str, args: dict) -> str | None:
+    if name == "run_shell":
+        command = args.get("command")
+        if not isinstance(command, str) or not command.strip():
+            return "missing or non-string 'command'"
+        if args.get("role") != "drafter":
+            return "'role' must be 'drafter'"
+        return None
     slug = args.get("slug")
     if not isinstance(slug, str) or not slug.strip():
         return "missing or non-string 'slug'"
@@ -41,7 +49,9 @@ def drafter_node(state: StaffState, config: RunnableConfig) -> dict:
         return invoke_with_resilience("drafter", cfg.models, messages)
 
     configured = config["configurable"].get("toolset_tools", {}).get("drafter", {})
-    tools, extra = merge_toolset_tools({"write_draft": write_draft}, configured)
+    tools, extra = merge_toolset_tools(
+        {"write_draft": write_draft, "run_shell": run_shell}, configured
+    )
     prompt = PROMPT
     if extra:
         prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(

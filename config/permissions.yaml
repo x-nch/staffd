@@ -30,7 +30,9 @@ roles:
     write_roots: []
     external: []
   drafter:
-    shell_allow: []
+    shell_allow:
+      - "cat ~/to-post/*"
+      - "ls ~/to-post*"
     write_roots:
       - "~/.xnch/chief-of-staff/drafts"
       - "~/.xnch/chief-of-staff/briefings"

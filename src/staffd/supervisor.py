@@ -22,7 +22,8 @@ PROMPT = (
     'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}. '
     "After a dispatch the result arrives as a Tool result message: keep going with it. "
     "Never answer with a status like 'I will wait' - do not finish until you have the "
-    "sub-agent's actual deliverable and can report it (including any file path written)."
+    "sub-agent's actual deliverable and can report it (including any file path written). "
+    "For tasks that need both reading files and writing output, choose executor directly."
 )
 
 

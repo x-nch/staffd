@@ -47,11 +47,13 @@ def test_runs_tool_then_answers():
 
 
 def test_round_limit_never_returns_tool_json_as_answer():
-    model = _Scripted([_call("a"), _call("b"), _call("c")])
+    from staffd.staff.tool_loop import MAX_TOOL_ROUNDS
+
+    model = _Scripted([_call(str(i)) for i in range(MAX_TOOL_ROUNDS + 1)])
     out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
     assert parse_tool_call(out["result"], frozenset({"echo"})) is None
     assert out["result"].startswith("stopped after the tool-round limit")
-    assert "echoed b" in out["result"]
+    assert f"echoed {MAX_TOOL_ROUNDS - 1}" in out["result"]
 
 
 def test_invalid_args_return_error_answer():

@@ -10,7 +10,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict
 
-from .config import ModelsConfig, Provider
+from . import metrics
+from .config import ModelSpec, ModelsConfig, Provider, fallback_names
+from .routing import CircuitBreaker, ModelRouter
 
 logger = logging.getLogger("staffd.models")
 
@@ -26,11 +28,29 @@ class ModelUnavailable(RuntimeError):
     pass
 
 
+class PromptTooLarge(ModelUnavailable):
+    """The prompt exceeds every eligible endpoint's budget."""
+
+
 _ROLE_MAP = {"human": "user", "ai": "assistant", "system": "system"}
 
 
 def _role(message: BaseMessage) -> str:
     return _ROLE_MAP.get(message.type, "user")
+
+
+def _normalize(messages: list[BaseMessage]) -> list[dict[str, str]]:
+    """Collapse consecutive same-role messages; some chat templates (ornith)
+    reject two assistant messages in a row."""
+    out: list[dict[str, str]] = []
+    for m in messages:
+        role = _role(m)
+        content = m.content if isinstance(m.content, str) else str(m.content)
+        if out and out[-1]["role"] == role and role != "system":
+            out[-1]["content"] += "\n" + content
+        else:
+            out.append({"role": role, "content": content})
+    return out
 
 
 class LlmStackChatModel(BaseChatModel):
@@ -39,6 +59,11 @@ class LlmStackChatModel(BaseChatModel):
     model_name: str
     base_url: str
     timeout: float = 300.0
+    # Hard ceiling on reply length per call. The backend runs with n_predict=-1
+    # (unbounded) and no configured stop tokens for ornith, so without this a
+    # runaway generation eats the whole per-slot context (16k) and the request
+    # 500s. A staff reply (prose or one tool-call JSON) never needs more.
+    max_tokens: int = 1024
 
     @property
     def _llm_type(self) -> str:
@@ -53,9 +78,11 @@ class LlmStackChatModel(BaseChatModel):
     ) -> ChatResult:
         payload = {
             "model": self.model_name,
-            "messages": [{"role": _role(m), "content": m.content} for m in messages],
-            "tools": False,
+            "messages": _normalize(messages),
+            "max_tokens": self.max_tokens,
         }
+        if stop:
+            payload["stop"] = stop
         with httpx.Client(timeout=self.timeout) as client:
             resp = client.post(f"{self.base_url.rstrip('/')}/chat", json=payload)
             resp.raise_for_status()
@@ -64,17 +91,12 @@ class LlmStackChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
 
 
-def build_chat_model(
-    role: str, cfg: ModelsConfig, *, env: dict[str, str] | None = None
+def build_model_for_spec(
+    spec: ModelSpec, env: dict[str, str], *, role: str | None = None
 ) -> BaseChatModel:
-    env = os.environ if env is None else env
-    spec = cfg.roles[role]
     if spec.api_key_env and not env.get(spec.api_key_env):
-        if not spec.fallback:
-            raise ConfigError(
-                f"role '{role}' needs {spec.api_key_env} and has no fallback"
-            )
-        return build_chat_model(spec.fallback, cfg, env=env)
+        who = f"role '{role}'" if role else f"model '{spec.model}'"
+        raise ConfigError(f"{who} needs {spec.api_key_env} and has no fallback")
     if spec.provider is Provider.llm_stack:
         return LlmStackChatModel(model_name=spec.model, base_url=spec.base_url)
     return ChatOpenAI(
@@ -82,6 +104,17 @@ def build_chat_model(
         base_url=spec.base_url,
         api_key=env[spec.api_key_env or "OPENAI_API_KEY"],
     )
+
+
+def build_chat_model(
+    role: str, cfg: ModelsConfig, *, env: dict[str, str] | None = None
+) -> BaseChatModel:
+    env = os.environ if env is None else env
+    spec = cfg.roles[role]
+    fallbacks = fallback_names(spec)
+    if spec.api_key_env and not env.get(spec.api_key_env) and fallbacks:
+        return build_chat_model(fallbacks[0], cfg, env=env)
+    return build_model_for_spec(spec, env, role=role)
 
 
 def _invoke_with_retry(
@@ -104,17 +137,21 @@ def _invoke_with_retry(
 
 def _fallback_role(role: str, cfg: ModelsConfig) -> str | None:
     spec = cfg.roles[role]
-    fallback = spec.fallback
-    if not fallback or fallback == role or fallback not in cfg.roles:
-        return None
-    fspec = cfg.roles[fallback]
-    if (fspec.provider, fspec.model, fspec.base_url) == (
-        spec.provider,
-        spec.model,
-        spec.base_url,
-    ):
-        return None
-    return fallback
+    for fallback in fallback_names(spec):
+        if fallback == role or fallback not in cfg.roles:
+            continue
+        fspec = cfg.roles[fallback]
+        if (fspec.provider, fspec.model, fspec.base_url) == (
+            spec.provider,
+            spec.model,
+            spec.base_url,
+        ):
+            continue
+        return fallback
+    return None
+
+
+_BREAKER = CircuitBreaker()
 
 
 def invoke_with_resilience(
@@ -124,22 +161,66 @@ def invoke_with_resilience(
     *,
     model: Any = None,
     env: dict[str, str] | None = None,
+    router: ModelRouter | None = None,
 ) -> BaseMessage:
     env = os.environ if env is None else env
-    primary = model if model is not None else build_chat_model(role, cfg, env=env)
-    try:
-        return _invoke_with_retry(primary, messages)
-    except Exception as exc:
-        fallback = _fallback_role(role, cfg)
-        if fallback is None:
-            raise ModelUnavailable(f"model backend unavailable for role {role!r}") from exc
-        logger.warning(
-            "model_fallback",
-            extra={"role": role, "fallback": fallback, "error": str(exc)},
-        )
+    if model is not None:
         try:
-            return _invoke_with_retry(build_chat_model(fallback, cfg, env=env), messages)
-        except Exception as fallback_exc:
-            raise ModelUnavailable(
-                f"model backends unavailable for role {role!r}"
-            ) from fallback_exc
+            return _invoke_with_retry(model, messages)
+        except Exception as exc:
+            fallback = _fallback_role(role, cfg)
+            if fallback is None:
+                raise ModelUnavailable(
+                    f"model backend unavailable for role {role!r}"
+                ) from exc
+            logger.warning(
+                "model_fallback",
+                extra={"role": role, "fallback": fallback, "error": str(exc)},
+            )
+            try:
+                return _invoke_with_retry(
+                    build_chat_model(fallback, cfg, env=env), messages
+                )
+            except Exception as fallback_exc:
+                raise ModelUnavailable(
+                    f"model backends unavailable for role {role!r}"
+                ) from fallback_exc
+    router = router or ModelRouter(cfg, breaker=_BREAKER)
+    prompt_chars = sum(len(m.content) for m in messages if isinstance(m.content, str))
+    chain = router.chain(role, prompt_chars=prompt_chars, env=env)
+    if not chain:
+        budgets = [
+            spec.capabilities.max_prompt_chars
+            for spec in cfg.roles.values()
+            if spec.capabilities.max_prompt_chars
+        ]
+        if budgets and prompt_chars > min(budgets):
+            raise PromptTooLarge(
+                f"prompt of {prompt_chars} chars exceeds the endpoint budget "
+                f"({min(budgets)} chars) for role {role!r}"
+            )
+        primary = cfg.roles.get(role)
+        if primary and primary.api_key_env and not env.get(primary.api_key_env):
+            raise ConfigError(
+                f"role '{role}' needs {primary.api_key_env} and has no fallback"
+            )
+        raise ModelUnavailable(f"no model endpoint available for role {role!r}")
+    last: Exception | None = None
+    for spec in chain:
+        key = router.key(spec)
+        try:
+            reply = _invoke_with_retry(build_model_for_spec(spec, env), messages)
+        except ConfigError:
+            raise
+        except Exception as exc:
+            router.breaker.record_failure(key)
+            metrics.MODEL_FAILURES.inc(endpoint=key)
+            last = exc
+            logger.warning(
+                "model_fallback",
+                extra={"role": role, "endpoint": key, "error": str(exc)},
+            )
+            continue
+        router.breaker.record_success(key)
+        return reply
+    raise ModelUnavailable(f"model backends unavailable for role {role!r}") from last

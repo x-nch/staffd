@@ -8,7 +8,7 @@ CONFIG_DIR = Path(__file__).parents[1] / "config"
 def test_loads_three_configs():
     cfg = load_config(CONFIG_DIR)
     assert "ops" in cfg.staff
-    assert cfg.models.roles["supervisor"].provider == "cloud"
+    assert cfg.models.roles["supervisor"].provider == "llm-stack"
     assert "git status*" in cfg.permissions.roles["ops"].shell_allow
 
 
@@ -24,3 +24,148 @@ def test_researcher_and_drafter_roles_configured():
     roots = [str(p) for p in cfg.permissions.roles["drafter"].write_roots]
     assert any(r.endswith("drafts") for r in roots)
     assert any(r.endswith("briefings") for r in roots)
+
+
+def test_load_config_reads_workers(tmp_path):
+    from pathlib import Path
+    from staffd.config import load_config
+
+    src = Path(__file__).parents[1] / "config"
+    for name in ("models.yaml", "permissions.yaml", "staff.yaml"):
+        (tmp_path / name).write_text((src / name).read_text())
+    cfg = load_config(tmp_path)
+    assert cfg.workers.max_concurrency >= 1
+    assert cfg.workers.job_timeout_minutes == 30
+
+
+def _write_minimal(tmp_path):
+    import yaml
+
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump({"default_role": "a", "roles": {}}))
+    (tmp_path / "staff.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "workspace": str(tmp_path / "ws"),
+                "staff": {"ops": {"mission": "m", "model_role": "a"}},
+            }
+        )
+    )
+    (tmp_path / "permissions.yaml").write_text(yaml.safe_dump({"roles": {}}))
+
+
+def _load(tmp_path, models=None, permissions=None, mcp=None):
+    import yaml
+
+    from staffd.config import load_config
+
+    if models is None:
+        models = {"default_role": "a", "roles": {}}
+    if mcp is not None:
+        (tmp_path / "mcp.yaml").write_text(yaml.safe_dump(mcp))
+    (tmp_path / "models.yaml").write_text(yaml.safe_dump(models))
+    (tmp_path / "staff.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "workspace": str(tmp_path / "ws"),
+                "staff": {"ops": {"mission": "m", "model_role": "a"}},
+            }
+        )
+    )
+    (tmp_path / "permissions.yaml").write_text(
+        yaml.safe_dump(permissions if permissions is not None else {"roles": {}})
+    )
+    return load_config(tmp_path)
+
+
+def test_fallback_chain_accepts_string_and_list(tmp_path):
+    from staffd.config import fallback_names
+    cfg = _load(tmp_path, models={
+        "default_role": "a",
+        "roles": {
+            "a": {"provider": "llm-stack", "model": "m", "base_url": "http://x", "fallback": "b"},
+            "b": {"provider": "llm-stack", "model": "m", "base_url": "http://x",
+                  "fallback": ["c", "d"]},
+            "c": {"provider": "llm-stack", "model": "m", "base_url": "http://x"},
+            "d": {"provider": "llm-stack", "model": "m", "base_url": "http://x"},
+        },
+    })
+    assert fallback_names(cfg.models.roles["a"]) == ["b"]
+    assert fallback_names(cfg.models.roles["b"]) == ["c", "d"]
+    assert fallback_names(cfg.models.roles["c"]) == []
+
+
+def test_capabilities_default_and_parse(tmp_path):
+    cfg = _load(tmp_path, models={
+        "default_role": "a",
+        "roles": {
+            "a": {"provider": "llm-stack", "model": "m", "base_url": "http://x"},
+            "b": {"provider": "llm-stack", "model": "m", "base_url": "http://y",
+                  "capabilities": {"native_tools": True, "context_limit": 65536},
+                  "requires": {"min_context": 32768}},
+        },
+    })
+    assert cfg.models.roles["a"].capabilities.context_limit == 8192
+    assert cfg.models.roles["a"].capabilities.native_tools is False
+    assert cfg.models.roles["b"].capabilities.native_tools is True
+    assert cfg.models.roles["b"].requires.min_context == 32768
+
+
+def test_fleet_permissions_parse_and_default(tmp_path):
+    cfg = _load(tmp_path, permissions={
+        "roles": {"ops": {"shell_allow": [], "fleet": {"shell_allow": ["df -h*"]}}},
+        "hosts": {
+            "defaults": {"node-b": {"address": "192.168.50.2", "jump": "x-nch@192.168.1.10"}},
+            "roles": {"ops": ["node-b"]},
+        },
+    })
+    assert cfg.permissions.roles["ops"].fleet.shell_allow == ["df -h*"]
+    assert cfg.permissions.hosts.defaults["node-b"].jump == "x-nch@192.168.1.10"
+    assert cfg.permissions.hosts.roles["ops"] == ["node-b"]
+    # untouched role defaults to empty fleet policy
+    assert cfg.permissions.roles.get("researcher") is None or cfg.permissions.roles["researcher"].fleet.shell_allow == []
+
+
+def test_schedule_entries_parse_and_default(tmp_path):
+    _write_minimal(tmp_path)  # existing helper for staff/models/permissions
+    (tmp_path / "schedule.yaml").write_text(
+        "schedules:\n"
+        "  - {name: morning, cron: '30 7 * * *', prompt: 'briefing'}\n"
+        "  - {name: weekly, cron: '0 18 * * 0', prompt: 'review', misfire_policy: skip, enabled: false}\n"
+    )
+    cfg = load_config(tmp_path)
+    assert [e.name for e in cfg.schedules.entries] == ["morning", "weekly"]
+    assert cfg.schedules.entries[0].agent == "supervisor"
+    assert cfg.schedules.entries[0].misfire_policy.value == "run_once"
+    assert cfg.schedules.entries[1].misfire_policy.value == "skip"
+    assert cfg.schedules.entries[1].enabled is False
+
+
+def test_no_schedule_file_is_empty(tmp_path):
+    _write_minimal(tmp_path)
+    assert load_config(tmp_path).schedules.entries == []
+
+
+def test_mcp_servers_parse_and_default(tmp_path):
+    cfg = _load(tmp_path, mcp={"servers": [
+        {"name": "fetch", "command": ["uvx", "mcp-server-fetch"],
+         "read_only_tools": ["fetch*"]},
+    ]})
+    s = cfg.mcp.servers[0]
+    assert s.command == ["uvx", "mcp-server-fetch"]
+    assert s.read_only_tools == ["fetch*"]
+    assert s.approval_tools == ["*"]      # default: everything else needs approval
+    assert s.enabled is True
+
+
+def test_no_mcp_file_is_empty(tmp_path):
+    assert _load(tmp_path).mcp.servers == []
+
+
+def test_real_config_grants_no_python_pytest_allowlist():
+    cfg = load_config(CONFIG_DIR)
+    offenders = {
+        role: [pat for pat in spec.shell_allow if "-m pytest" in pat]
+        for role, spec in cfg.permissions.roles.items()
+        if any("-m pytest" in pat for pat in spec.shell_allow)
+    }
+    assert offenders == {}

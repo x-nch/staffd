@@ -1,31 +1,77 @@
 import contextlib
+import hmac
 import logging
+import os
+import threading
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from .config import load_config
+from . import metrics
+from .config import ScheduleEntry, load_config
 from .graph import build_graph
+from .jobs import JobStatus, JobStore
 from .logging import setup_logging
+from .mcp import McpRegistry
 from .models import ModelUnavailable
-from .tools import shell, workspace
+from .scheduler import Scheduler
+from .state import final_result
+from .skills import discover_skills
+from .tools import fleet, shell, workspace
+from .worker import WorkerPool
 
 logger = logging.getLogger("staffd.api")
+
+_TICK_SECONDS = 30
+
+
+def require_token(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    service = request.app.state.config.service
+    expected = os.environ.get(service.token_env) or None
+    if expected is None:
+        if service.allow_unauthenticated:
+            return  # explicit loopback-only opt-in - warned at startup
+        raise HTTPException(
+            status_code=401,
+            detail=f"API token not configured ({service.token_env}) and "
+            "unauthenticated access is not allowed",
+        )
+    if not hmac.compare_digest(authorization or "", f"Bearer {expected}"):
+        raise HTTPException(
+            status_code=401,
+            detail="invalid or missing token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
 
 class RunRequest(BaseModel):
     thread_id: str
     message: str
+    mode: str = "background"
+    agent: str = "supervisor"
+    origin: str = ""
 
 
 class ResumeRequest(BaseModel):
     thread_id: str
+    decision: str
+
+
+class JobResumeRequest(BaseModel):
     decision: str
 
 
@@ -36,6 +82,9 @@ def create_app(
     cfg = load_config(config_dir)
     shell.configure_permissions(cfg.permissions)
     workspace.configure_permissions(cfg.permissions)
+    fleet.configure_fleet(cfg.permissions.hosts)
+    fleet.configure_permissions(cfg.permissions)
+    skills = discover_skills(cfg.skills.dirs)
     setup_logging(cfg.staff["ops"].workspace / "state/logs/staffd.log")
 
     stack = contextlib.ExitStack()
@@ -44,18 +93,87 @@ def create_app(
         db.parent.mkdir(parents=True, exist_ok=True)
         checkpointer = stack.enter_context(SqliteSaver.from_conn_string(str(db)))
 
+    graph = build_graph(cfg, checkpointer)
+    store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
+    registry = McpRegistry(cfg.mcp.servers)
+    mcp_enabled = any(spec.enabled for spec in cfg.mcp.servers)
+
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        if not os.environ.get(cfg.service.token_env):
+            if cfg.service.allow_unauthenticated:
+                logger.warning(
+                    "API token not configured (%s unset); serving unauthenticated "
+                    "because allow_unauthenticated is set - loopback only",
+                    cfg.service.token_env,
+                )
+            else:
+                logger.error(
+                    "API token not configured (%s unset); every request will be "
+                    "rejected until a token is provided",
+                    cfg.service.token_env,
+                )
+        stop = threading.Event()
+        thread: threading.Thread | None = None
+        # Startup runs inside the try so a failure part-way (e.g. pool.start())
+        # still stops whatever already started - MCP servers are subprocesses
+        # and must not leak.
         try:
+            if mcp_enabled:
+                registry.start()
+            pool.start()
+            if scheduler is not None:
+                def _tick_forever() -> None:
+                    while not stop.is_set():
+                        try:
+                            scheduler.tick()
+                        except Exception:  # noqa: BLE001 - the loop must survive a bad tick
+                            logger.exception("scheduler tick failed")
+                        stop.wait(_TICK_SECONDS)
+
+                thread = threading.Thread(
+                    target=_tick_forever, name="staffd-scheduler", daemon=True
+                )
+                thread.start()
+            app.state.scheduler_thread = thread
             yield
         finally:
+            if thread is not None:
+                stop.set()
+                thread.join(timeout=5)
+            pool.stop()
+            # MCP servers are network children: they outlive jobs, not the reverse.
+            if mcp_enabled:
+                registry.stop()
             stack.close()
 
-    graph = build_graph(cfg, checkpointer)
     app = FastAPI(title="staffd", lifespan=lifespan)
     app.state.config = cfg
     app.state.checkpointer = checkpointer
     app.state.graph = graph
+
+    def _run_subgraph(agent: str, prompt: str, parent_cfg: dict) -> str:
+        thread = f"{parent_cfg.get('thread_id', 'main')}:sub:{uuid.uuid4().hex[:8]}"
+        sub_cfg = {"configurable": {**parent_cfg, "thread_id": thread}}
+        out = graph.invoke(
+            {
+                "messages": [HumanMessage(f"[dispatch as {agent}] {prompt}")],
+                "dispatch_depth": sub_cfg["configurable"].get("dispatch_depth", 0),
+            },
+            config=sub_cfg,
+        )
+        interrupts = out.get("__interrupt__") or []
+        if interrupts:
+            value = getattr(interrupts[0], "value", interrupts[0])
+            draft = value.get("draft") if isinstance(value, dict) else value
+            return (
+                f"dispatch stopped: the sub-agent needs approval (draft: {draft}); "
+                f"sub-thread {thread} is waiting and cannot be resumed from a dispatch"
+            )
+        if out.get("result"):
+            return out["result"]
+        messages = out.get("messages") or []
+        return messages[-1].content if messages else ""
 
     def _cfg(thread_id: str) -> dict:
         return {
@@ -63,8 +181,47 @@ def create_app(
                 "thread_id": thread_id,
                 "app_config": cfg,
                 "workspace": cfg.staff["ops"].workspace,
+                "mcp_tools": registry.tools(),
+                "mcp_registry": registry,
+                "skills": skills,
+                "dispatch_runner": _run_subgraph,
+                "dispatch_depth": 0,
             }
         }
+
+    pool = WorkerPool(
+        store=store,
+        graph=graph,
+        workspace=cfg.staff["ops"].workspace,
+        config_for=_cfg,
+        max_workers=cfg.workers.max_concurrency,
+        job_timeout_seconds=cfg.workers.job_timeout_minutes * 60,
+        max_retries=cfg.workers.max_retries,
+        retry_backoff_seconds=cfg.workers.retry_backoff_seconds,
+    )
+    app.state.store = store
+    app.state.pool = pool
+    app.state.mcp_registry = registry
+
+    scheduler: Scheduler | None = None
+    if any(entry.enabled for entry in cfg.schedules.entries):
+        def _submit(entry: ScheduleEntry, when: datetime) -> None:
+            job = store.create(
+                thread_id=f"sched-{entry.name}-{when:%Y%m%d%H%M}",
+                agent=entry.agent,
+                prompt=entry.prompt,
+                origin=f"schedule:{entry.name}",
+            )
+            metrics.SCHEDULER_SUBMISSIONS.inc()
+            pool.submit(job)
+
+        scheduler = Scheduler(
+            cfg.schedules.entries,
+            cfg.staff["ops"].workspace / "state/scheduler.json",
+            submit=_submit,
+        )
+        scheduler.load()
+    app.state.scheduler = scheduler
 
     @app.exception_handler(ModelUnavailable)
     def _model_unavailable(request, exc: ModelUnavailable):
@@ -76,7 +233,7 @@ def create_app(
 
     def _shape(thread_id: str, out: dict) -> dict:
         interrupts = out.get("__interrupt__") or []
-        body = {"thread_id": thread_id, "result": out.get("result")}
+        body = {"thread_id": thread_id, "result": final_result(out)}
         if interrupts:
             body["interrupt"] = interrupts[0].value
         return body
@@ -85,15 +242,160 @@ def create_app(
     def health():
         return {"status": "ok", "staff": sorted(cfg.staff)}
 
-    @app.post("/run")
-    def run(req: RunRequest):
-        logger.info("run thread_id=%s", req.thread_id)
-        out = graph.invoke(
-            {"messages": [HumanMessage(req.message)]}, config=_cfg(req.thread_id)
-        )
-        return _shape(req.thread_id, out)
+    def _request_path(request: Request) -> str:
+        route = request.scope.get("route")
+        return getattr(route, "path_format", None) or request.url.path
 
-    @app.post("/resume")
+    @app.middleware("http")
+    async def record_request(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        started = time.monotonic()
+        try:
+            response = await call_next(request)
+        except Exception:
+            elapsed = time.monotonic() - started
+            path = _request_path(request)
+            metrics.REQUESTS.inc(method=request.method, path=path, status="500")
+            metrics.REQUEST_DURATION.inc(
+                elapsed, method=request.method, path=path
+            )
+            raise
+        elapsed = time.monotonic() - started
+        path = _request_path(request)
+        metrics.REQUESTS.inc(
+            method=request.method,
+            path=path,
+            status=str(response.status_code),
+        )
+        metrics.REQUEST_DURATION.inc(elapsed, method=request.method, path=path)
+        return response
+
+    @app.get("/metrics", dependencies=[Depends(require_token)])
+    def metrics_endpoint() -> PlainTextResponse:
+        """Prometheus exposition.
+
+        Metrics carry no secrets, but this stays behind the bearer token like
+        every non-/health route so the whole API surface is protected uniformly.
+        """
+        return PlainTextResponse(metrics.render())
+
+    @app.get("/schedule", dependencies=[Depends(require_token)])
+    def schedule() -> dict:
+        entries = [
+            {
+                "name": entry.name,
+                "cron": entry.cron,
+                "enabled": entry.enabled,
+                "last_run": scheduler.last_run.get(entry.name) if scheduler else None,
+            }
+            for entry in cfg.schedules.entries
+        ]
+        return {"entries": entries}
+
+    @app.get("/mcp", dependencies=[Depends(require_token)])
+    def mcp() -> dict:
+        tools = registry.tools()
+        return {
+            "servers": sorted({name.split("__", 1)[0] for name in tools}),
+            "tools": sorted(tools),
+        }
+
+    @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
+    def run(req: RunRequest):
+        logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
+        if req.mode == "sync":
+            out = graph.invoke(
+                {"messages": [HumanMessage(req.message)]}, config=_cfg(req.thread_id)
+            )
+            response = _shape(req.thread_id, out)
+            return JSONResponse(status_code=200, content=response)
+        job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)
+        pool.submit(job)
+        return {"job_id": job.id, "thread_id": req.thread_id, "status": job.status.value}
+
+    @app.get("/jobs", dependencies=[Depends(require_token)])
+    def list_jobs(status: str | None = None, undelivered: bool = False):
+        st = JobStatus(status) if status else None
+        return {
+            "jobs": [
+                j.model_dump(include={"id", "thread_id", "agent", "origin", "status",
+                                      "draft_slug", "delivered", "created_at"})
+                for j in store.list(status=st, undelivered=undelivered)
+            ]
+        }
+
+    @app.get("/jobs/{job_id}", dependencies=[Depends(require_token)])
+    def get_job(job_id: str):
+        job = store.get(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"detail": "job not found"})
+        result = Path(job.result_path).read_text() if job.result_path else None
+        return {"job": {**job.model_dump(), "result": result}}
+
+    @app.post("/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+    def cancel_job(job_id: str):
+        return {"cancelled": pool.cancel(job_id)}
+
+    @app.post("/jobs/{job_id}/delivered", dependencies=[Depends(require_token)])
+    def mark_delivered(job_id: str):
+        store.mark_delivered(job_id)
+        return {"delivered": True}
+
+    @app.post("/jobs/{job_id}/resume", dependencies=[Depends(require_token)])
+    def resume_job(job_id: str, req: JobResumeRequest):
+        job = store.get(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"detail": "job not found"})
+        if job.status is not JobStatus.awaiting_approval:
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"job {job_id} is not awaiting approval",
+                    "status": job.status.value,
+                },
+            )
+        try:
+            store.set_status(job_id, JobStatus.running)
+        except ValueError:
+            current = store.get(job_id) or job
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"job {job_id} is not awaiting approval",
+                    "status": current.status.value,
+                },
+            )
+        try:
+            out = graph.invoke(Command(resume=req.decision), config=_cfg(job.thread_id))
+        except Exception as exc:
+            logger.exception("job %s failed while resuming", job_id)
+            path = pool._result_path(job_id)
+            path.write_text(f"error: {exc}")
+            try:
+                store.set_status(job_id, JobStatus.failed,
+                                 result_path=str(path), error=str(exc))
+            except ValueError:
+                logger.info("job %s: failed transition skipped after resume", job_id)
+            raise
+        interrupts = out.get("__interrupt__") or []
+        if interrupts:
+            try:
+                store.set_status(job_id, JobStatus.awaiting_approval)
+            except ValueError:
+                logger.info("job %s still awaiting approval; status unchanged", job_id)
+            return {"job_id": job_id, "status": "awaiting_approval"}
+        path = pool._result_path(job_id)
+        path.write_text(out.get("result") or "")
+        try:
+            store.set_status(job_id, JobStatus.done, result_path=str(path))
+        except ValueError:
+            logger.info("job %s: done transition skipped after resume", job_id)
+        current = store.get(job_id)
+        status = current.status.value if current is not None else "done"
+        return {"job_id": job_id, "status": status, "result": out.get("result")}
+
+    @app.post("/resume", dependencies=[Depends(require_token)])
     def resume(req: ResumeRequest):
         logger.info("resume thread_id=%s", req.thread_id)
         out = graph.invoke(Command(resume=req.decision), config=_cfg(req.thread_id))

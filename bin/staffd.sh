@@ -1,6 +1,9 @@
 #!/bin/zsh
 # bin/staffd.sh - ssh tunnel to node-b llm-stack + staffd
 set -e
+# launchd starts with a minimal PATH: make Homebrew and user bins resolvable so
+# MCP servers (uvx/npx from mcp.yaml) can start.
+export PATH="/opt/homebrew/bin:/opt/homebrew/sbin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 TUNNEL_PID=""
 
 cleanup() {

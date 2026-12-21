@@ -1,6 +1,7 @@
 import json
 import logging
 import sys
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
@@ -28,10 +29,16 @@ class JsonFormatter(logging.Formatter):
         return json.dumps(payload)
 
 
-def setup_logging(log_path: Path) -> None:
+def setup_logging(
+    log_path: Path,
+    max_bytes: int = 5_000_000,
+    backup_count: int = 5,
+) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     formatter = JsonFormatter()
-    file_handler = logging.FileHandler(log_path)
+    file_handler = RotatingFileHandler(
+        log_path, maxBytes=max_bytes, backupCount=backup_count
+    )
     file_handler.setFormatter(formatter)
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(formatter)
@@ -40,3 +47,7 @@ def setup_logging(log_path: Path) -> None:
     for old in root.handlers:
         old.close()
     root.handlers = [file_handler, stream_handler]
+    staffd_logger = logging.getLogger("staffd")
+    for old in staffd_logger.handlers:
+        old.close()
+    staffd_logger.handlers = []

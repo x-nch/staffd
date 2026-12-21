@@ -60,3 +60,81 @@ def test_unsafe_slug_is_rejected_before_interrupt(tmp_path):
 
     assert not (tmp_path / "escape.md").exists()
     assert not (tmp_path.parent / "escape.md").exists()
+
+
+class _FakeRegistry:
+    def __init__(self):
+        self.calls = []
+
+    def execute_approved(self, tool, arguments):
+        self.calls.append((tool, arguments))
+        return "executed-output"
+
+
+def _pending_tool():
+    return {
+        "pending_approval": {
+            "slug": "mcp-fake-echo-1",
+            "action": "MCP tool fake__echo",
+            "target": "fake",
+            "body": '{"text": "hi"}',
+            "tool": "fake__echo",
+            "arguments": {"text": "hi"},
+        }
+    }
+
+
+def test_approved_tool_executes_exactly_once(tmp_path):
+    app = _graph()
+    reg = _FakeRegistry()
+    cfg = {"configurable": {"thread_id": "t1", "workspace": tmp_path, "mcp_registry": reg}}
+    app.invoke(_pending_tool(), config=cfg)
+    out = app.invoke(Command(resume="yes"), config=cfg)
+    assert reg.calls == [("fake__echo", {"text": "hi"})]
+    assert out["result"] == "approved: MCP tool fake__echo"
+    assert any("executed-output" in m.content for m in out.get("messages", []))
+    assert "Status: approved" in (tmp_path / "drafts/mcp-fake-echo-1.md").read_text()
+
+
+def test_rejected_tool_never_executes(tmp_path):
+    app = _graph()
+    reg = _FakeRegistry()
+    cfg = {"configurable": {"thread_id": "t2", "workspace": tmp_path, "mcp_registry": reg}}
+    app.invoke(_pending_tool(), config=cfg)
+    out = app.invoke(Command(resume="no"), config=cfg)
+    assert reg.calls == []
+    assert out["result"] == "rejected: MCP tool fake__echo"
+
+
+def test_approved_without_registry_does_not_crash(tmp_path):
+    app = _graph()
+    cfg = {"configurable": {"thread_id": "t3", "workspace": tmp_path}}
+    app.invoke(_pending_tool(), config=cfg)
+    out = app.invoke(Command(resume="yes"), config=cfg)
+    assert "no registry" in out["result"]
+
+
+def test_human_edits_to_pending_draft_survive_resume(tmp_path):
+    app = _graph()
+    cfg = {"configurable": {"thread_id": "t4", "workspace": tmp_path}}
+    app.invoke(_pending(slug="edit-me"), config=cfg)
+    draft = tmp_path / "drafts/edit-me.md"
+    hand_edited = draft.read_text().replace("Hi", "Hi, edited by the human") + "\nExtra context.\n"
+    draft.write_text(hand_edited)
+    app.invoke(Command(resume="yes"), config=cfg)
+    text = draft.read_text()
+    assert "edited by the human" in text
+    assert "Status: approved" in text
+
+
+def test_execution_receipt_prevents_second_execution(tmp_path):
+    app = _graph()
+    reg = _FakeRegistry()
+    cfg = {"configurable": {"thread_id": "t5", "workspace": tmp_path, "mcp_registry": reg}}
+    app.invoke(_pending_tool(), config=cfg)
+    receipt = tmp_path / "state/approvals/mcp-fake-echo-1.executed"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("fake__echo {}")
+    out = app.invoke(Command(resume="yes"), config=cfg)
+    assert reg.calls == []
+    assert "already executed" in out["result"]

@@ -1,27 +1,69 @@
-from langchain_core.messages import HumanMessage, SystemMessage
+import logging
+
+from langchain_core.messages import BaseMessage
 from langchain_core.runnables import RunnableConfig
 
 from .config import AppConfig
-from .models import build_chat_model, invoke_with_resilience
+from .dispatch import make_dispatch_tool
+from .models import invoke_with_resilience
+from .skills import SkillInfo
+from .staff.tool_loop import run_tool_loop
 from .state import StaffState
+from .tools.skills import load_skill_tool
 
-ROSTER = ("ops", "researcher", "drafter")
+logger = logging.getLogger("staffd.supervisor")
+
+ROSTER = ("ops", "researcher", "drafter", "executor", "reviewer")
 
 PROMPT = (
     "You are the supervisor of a staff of agents. Choose which staff member handles the user's request: "
-    f"{ROSTER}. Reply with exactly one staff name, or FINISH if the work is done."
+    f"{ROSTER}. Reply with exactly one staff name, or FINISH if the work is done. "
+    'You can load a skill with {"tool": "load_skill", "args": {"name": "<skill>"}}. '
+    'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}.'
 )
+
+
+def _validate(name: str, args: dict) -> str | None:
+    if name == "dispatch_agent":
+        for field in ("agent", "prompt"):
+            value = args.get(field)
+            if not isinstance(value, str) or not value.strip():
+                return f"missing or non-string '{field}'"
+        return None
+    skill = args.get("name")
+    if not isinstance(skill, str) or not skill.strip():
+        return "missing or non-string 'name'"
+    return None
 
 
 def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
-    model = build_chat_model("supervisor", cfg.models)
-    last = state["messages"][-1].content if state.get("messages") else ""
-    reply = invoke_with_resilience(
-        "supervisor",
-        cfg.models,
-        [SystemMessage(PROMPT), HumanMessage(str(last))],
-        model=model,
-    )
-    choice = reply.content.strip().split()[0].strip(".,:") if reply.content else "FINISH"
-    return {"next": choice if choice in ROSTER else "FINISH"}
+    skills: dict[str, SkillInfo] = config["configurable"].get("skills") or {}
+    runner = config["configurable"].get("dispatch_runner")
+    depth = state.get("dispatch_depth", 0)
+
+    def invoke(messages: list[BaseMessage]) -> BaseMessage:
+        return invoke_with_resilience("supervisor", cfg.models, messages)
+
+    tools = {"load_skill": load_skill_tool(skills, cfg.skills.max_chars)}
+    if runner is not None:
+        dispatchable = sorted(name for name in cfg.staff if name != "supervisor")
+        tools["dispatch_agent"] = make_dispatch_tool(
+            dispatchable, runner, depth, dict(config["configurable"])
+        )
+    out = run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)
+    reply = out["result"].strip()
+    first_line = reply.splitlines()[0].strip().strip(".,:") if reply else ""
+    if first_line in ROSTER:
+        choice = first_line
+    elif first_line.lower() == "finish":
+        choice = "FINISH"
+    else:
+        logger.warning("supervisor reply is not an exact role: %r -> FINISH", reply[:80])
+        choice = "FINISH"
+    # Keep the tool-loop messages (loaded skill bodies, dispatch results) in the
+    # graph state so they reach later staff and the job result.
+    return {
+        "next": choice if choice in ROSTER else "FINISH",
+        "messages": out.get("messages") or [],
+    }

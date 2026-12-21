@@ -10,3 +10,21 @@ class StaffState(TypedDict, total=False):
     task: str
     result: str
     pending_approval: dict | None
+    dispatch_depth: int
+
+
+def final_result(out: dict) -> str:
+    """Best user-facing result of a graph run.
+
+    Prefers the explicit ``result`` field; otherwise falls back to the last
+    message that is not just a routing token, so a dispatched sub-agent's
+    output is never lost behind a bare FINISH.
+    """
+    if out.get("result"):
+        return str(out["result"])
+    for message in reversed(out.get("messages") or []):
+        content = message.content
+        text = content if isinstance(content, str) else str(content)
+        if text.strip() and text.strip().lower() not in {"finish", "done"}:
+            return text
+    return ""

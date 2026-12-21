@@ -1,9 +1,11 @@
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 
 from ..config import AppConfig
-from ..models import build_chat_model, invoke_with_resilience
+from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import rag_query, web_search
+from ..approvals import pending_from_tool_loop
 from .tool_loop import run_tool_loop
 
 PROMPT = (
@@ -33,10 +35,23 @@ def _validate(name: str, args: dict) -> str | None:
 
 def researcher_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
-    model = build_chat_model("researcher", cfg.models)
+    mcp_tools: dict[str, BaseTool] = config["configurable"].get("mcp_tools") or {}
 
     def invoke(messages):
-        return invoke_with_resilience("researcher", cfg.models, messages, model=model)
+        return invoke_with_resilience("researcher", cfg.models, messages)
 
-    tools = {"web_search": web_search, "rag_query": rag_query}
-    return run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)
+    def validate(name: str, args: dict) -> str | None:
+        if name in mcp_tools:
+            return None  # MCP tools validate args against their own input schema
+        return _validate(name, args)
+
+    prompt = PROMPT
+    if mcp_tools:
+        prompt += " You can also call these MCP tools the same JSON way: " + "; ".join(
+            f"{name} - {tool.description}" for name, tool in mcp_tools.items()
+        )
+    tools = {"web_search": web_search, "rag_query": rag_query, **mcp_tools}
+    out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
+    pending = pending_from_tool_loop(out)
+    out.pop("approval", None)
+    return {**out, "pending_approval": pending} if pending else out

@@ -1,32 +1,65 @@
 default_role: ops
 roles:
   supervisor:
-    provider: cloud
-    model: gpt-5
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-    fallback: supervisor-local
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   supervisor-local:
     provider: llm-stack
     model: qwen3-14b
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   ops:
     provider: llm-stack
-    model: coder-14b
+    model: qwen3-14b
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   researcher:
     provider: llm-stack
-    model: coder-14b
+    model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   drafter:
     provider: llm-stack
-    model: coder-14b
+    model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
+  executor:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
+  reviewer:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: null
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
+  # node-b llama-server (:8080) is not tunneled to the Mac, so it is not a
+  # reachable endpoint from here. Add it back only once the tunnel exists:
+  # e.g.
+  #   supervisor-node-b:
+  #     provider: llm-stack
+  #     model: <local model>
+  #     base_url: http://127.0.0.1:8080   # via autossh tunnel to node-b

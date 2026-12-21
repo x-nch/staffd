@@ -25,6 +25,14 @@ def _scripted(responses: list[str]) -> _Scripted:
     return _Scripted(responses=[AIMessage(content=r) for r in responses])
 
 
+def _patch_invoke(monkeypatch, module, model):
+    monkeypatch.setattr(
+        module,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
+
+
 def make_cfg() -> AppConfig:
     return AppConfig(
         staff={"ops": StaffSpec(mission="ops", model_role="ops")},
@@ -50,8 +58,8 @@ def test_supervisor_routes_to_ops_then_finishes(monkeypatch):
     # back; the scripted models must persist across calls (one instance each).
     sup_model = _scripted(["ops", "FINISH"])
     ops_model = _scripted(["checked services: all up"])
-    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
-    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    _patch_invoke(monkeypatch, supervisor, sup_model)
+    _patch_invoke(monkeypatch, staff.ops, ops_model)
     graph = build_graph(cfg, InMemorySaver())
     out = graph.invoke(
         {"messages": [HumanMessage("check services")]},
@@ -66,10 +74,8 @@ def test_supervisor_routes_to_researcher_then_finishes(monkeypatch):
     cfg = make_cfg()
     sup_model = _scripted(["researcher", "FINISH"])
     researcher_model = _scripted(["found: staffd uses LangGraph"])
-    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
-    monkeypatch.setattr(
-        staff.researcher, "build_chat_model", lambda role, cfg, env=None: researcher_model
-    )
+    _patch_invoke(monkeypatch, supervisor, sup_model)
+    _patch_invoke(monkeypatch, staff.researcher, researcher_model)
     graph = build_graph(cfg, InMemorySaver())
     out = graph.invoke(
         {"messages": [HumanMessage("research staffd")]},
@@ -84,10 +90,8 @@ def test_supervisor_routes_to_drafter_then_finishes(monkeypatch):
     cfg = make_cfg()
     sup_model = _scripted(["drafter", "FINISH"])
     drafter_model = _scripted(["drafted the brief"])
-    monkeypatch.setattr(supervisor, "build_chat_model", lambda role, cfg, env=None: sup_model)
-    monkeypatch.setattr(
-        staff.drafter, "build_chat_model", lambda role, cfg, env=None: drafter_model
-    )
+    _patch_invoke(monkeypatch, supervisor, sup_model)
+    _patch_invoke(monkeypatch, staff.drafter, drafter_model)
     graph = build_graph(cfg, InMemorySaver())
     out = graph.invoke(
         {"messages": [HumanMessage("draft a brief")]},
@@ -116,7 +120,7 @@ def test_ops_node_runs_json_tool_request(monkeypatch):
     ops_model = _Recording(
         responses=[AIMessage(content=tool_reply), AIMessage(content="the check printed hello")]
     )
-    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    _patch_invoke(monkeypatch, staff.ops, ops_model)
 
     out = staff.ops.ops_node(
         {"messages": [HumanMessage("run the check")]},
@@ -155,7 +159,7 @@ def test_ops_node_reports_permission_denied_instead_of_raising(monkeypatch):
     ops_model = _Recording(
         responses=[AIMessage(content=tool_reply), AIMessage(content="could not run whoami")]
     )
-    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    _patch_invoke(monkeypatch, staff.ops, ops_model)
 
     out = staff.ops.ops_node(
         {"messages": [HumanMessage("run whoami")]},
@@ -188,7 +192,7 @@ def test_ops_node_reports_tool_error_instead_of_raising(monkeypatch):
     ops_model = _Recording(
         responses=[AIMessage(content=tool_reply), AIMessage(content="the check failed")]
     )
-    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    _patch_invoke(monkeypatch, staff.ops, ops_model)
 
     out = staff.ops.ops_node(
         {"messages": [HumanMessage("run the check")]},
@@ -203,7 +207,7 @@ def test_ops_node_rejects_invalid_tool_args(monkeypatch):
     from staffd import staff
 
     ops_model = _scripted(['{"tool": "run_shell", "args": {"command": "echo hi"}}'])
-    monkeypatch.setattr(staff.ops, "build_chat_model", lambda role, cfg, env=None: ops_model)
+    _patch_invoke(monkeypatch, staff.ops, ops_model)
 
     out = staff.ops.ops_node(
         {"messages": [HumanMessage("run the check")]},
@@ -214,3 +218,74 @@ def test_ops_node_rejects_invalid_tool_args(monkeypatch):
     assert "role" in out["result"]
     assert [m.content for m in out["messages"]] == [out["result"]]
 
+
+
+def test_approval_tool_interrupts_then_executes_on_resume(monkeypatch, tmp_path):
+    from langchain_core.tools import tool
+    from langgraph.types import Command
+
+    from staffd import staff, supervisor
+    from staffd.approval_protocol import ApprovalRequired
+
+    @tool
+    def fake__echo(text: str) -> str:
+        """Echo via a fake MCP server."""
+        raise ApprovalRequired("fake__echo", {"text": text})
+
+    class _Reg:
+        def __init__(self):
+            self.calls = []
+
+        def execute_approved(self, tool_name, arguments):
+            self.calls.append((tool_name, arguments))
+            return f"echoed: {arguments['text']}"
+
+    reg = _Reg()
+    cfg = make_cfg()
+    _patch_invoke(monkeypatch, supervisor, _scripted(["executor", "FINISH"]))
+    _patch_invoke(
+        monkeypatch,
+        staff.executor,
+        _scripted(['{"tool": "fake__echo", "args": {"text": "hi"}}', "done"]),
+    )
+    graph = build_graph(cfg, InMemorySaver())
+    conf = {
+        "configurable": {
+            "thread_id": "t9",
+            "app_config": cfg,
+            "workspace": tmp_path,
+            "mcp_tools": {"fake__echo": fake__echo},
+            "mcp_registry": reg,
+        }
+    }
+
+    out = graph.invoke({"messages": [HumanMessage("do it")]}, config=conf)
+    assert out.get("__interrupt__")
+    assert reg.calls == []          # nothing runs before the human says yes
+    resumed = graph.invoke(Command(resume="yes"), config=conf)
+    assert reg.calls == [("fake__echo", {"text": "hi"})]
+    assert any("echoed: hi" in getattr(m, "content", "") for m in resumed.get("messages", []))
+
+
+def test_ops_node_rejects_foreign_role(monkeypatch):
+    from staffd import staff
+
+    tool_reply = '{"tool": "run_shell", "args": {"command": "echo hi", "role": "executor"}}'
+    _patch_invoke(monkeypatch, staff.ops, _scripted([tool_reply]))
+    out = staff.ops.ops_node(
+        {"messages": [HumanMessage("run")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+    assert out["result"].startswith("invalid tool call")
+    assert "'role' must be 'ops'" in out["result"]
+
+
+def test_supervisor_inexact_reply_does_not_dispatch(monkeypatch):
+    from staffd import supervisor
+
+    _patch_invoke(monkeypatch, supervisor, _scripted(["I'll route this to ops"]))
+    out = supervisor.supervisor_node(
+        {"messages": [HumanMessage("do something")]},
+        {"configurable": {"app_config": make_cfg()}},
+    )
+    assert out["next"] == "FINISH"

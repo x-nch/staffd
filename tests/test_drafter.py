@@ -139,7 +139,11 @@ def test_drafter_node_writes_draft_file(monkeypatch, tmp_path):
         '"content": "# Brief\\nAll good", "role": "drafter"}}'
     )
     model = _scripted([call, "saved drafts/brief-1.md"])
-    monkeypatch.setattr(staff.drafter, "build_chat_model", lambda role, cfg, env=None: model)
+    monkeypatch.setattr(
+        staff.drafter,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
 
     out = staff.drafter.drafter_node(
         {"messages": [HumanMessage("draft a brief")]},
@@ -159,7 +163,11 @@ def test_drafter_node_rejects_non_drafter_role(monkeypatch, tmp_path):
         '"content": "y", "role": "ops"}}'
     )
     model = _scripted([call])
-    monkeypatch.setattr(staff.drafter, "build_chat_model", lambda role, cfg, env=None: model)
+    monkeypatch.setattr(
+        staff.drafter,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
 
     out = staff.drafter.drafter_node(
         {"messages": [HumanMessage("draft it")]},
@@ -189,7 +197,11 @@ def test_drafter_node_reports_denied_write(monkeypatch, tmp_path):
     model = _Recording(
         responses=[AIMessage(content=call), AIMessage(content="could not save the draft")]
     )
-    monkeypatch.setattr(staff.drafter, "build_chat_model", lambda role, cfg, env=None: model)
+    monkeypatch.setattr(
+        staff.drafter,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
 
     out = staff.drafter.drafter_node(
         {"messages": [HumanMessage("draft it")]},

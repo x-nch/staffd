@@ -1,7 +1,7 @@
 from langchain_core.runnables import RunnableConfig
 
 from ..config import AppConfig
-from ..models import build_chat_model, invoke_with_resilience
+from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import write_draft
 from .tool_loop import run_tool_loop
@@ -35,10 +35,9 @@ def _validate(name: str, args: dict) -> str | None:
 
 def drafter_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
-    model = build_chat_model("drafter", cfg.models)
 
     def invoke(messages):
-        return invoke_with_resilience("drafter", cfg.models, messages, model=model)
+        return invoke_with_resilience("drafter", cfg.models, messages)
 
     tools = {"write_draft": write_draft}
     return run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)

@@ -1,4 +1,6 @@
 import json
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -168,8 +170,8 @@ def test_researcher_returns_cited_answer(monkeypatch):
     monkeypatch.setattr(staff.researcher, "web_search", fake_web_search)
     monkeypatch.setattr(
         staff.researcher,
-        "build_chat_model",
-        lambda role, cfg, env=None: roles.append(role) or model,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: roles.append(role) or model.invoke(messages),
     )
 
     out = staff.researcher.researcher_node(
@@ -177,7 +179,7 @@ def test_researcher_returns_cited_answer(monkeypatch):
         {"configurable": {"app_config": make_cfg()}},
     )
 
-    assert roles == ["researcher"]
+    assert set(roles) == {"researcher"}
     assert out["result"] == final
     assert "https://example.com/staffd" in out["result"]
     assert any(
@@ -202,7 +204,11 @@ def test_researcher_reports_web_unavailable(monkeypatch):
         ]
     )
     monkeypatch.setattr(staff.researcher, "web_search", fake_web_search)
-    monkeypatch.setattr(staff.researcher, "build_chat_model", lambda role, cfg, env=None: model)
+    monkeypatch.setattr(
+        staff.researcher,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
 
     out = staff.researcher.researcher_node(
         {"messages": [HumanMessage("research staffd")]},
@@ -216,7 +222,11 @@ def test_researcher_rejects_invalid_tool_args(monkeypatch):
     from staffd import staff
 
     model = _scripted(['{"tool": "web_search", "args": {}}'])
-    monkeypatch.setattr(staff.researcher, "build_chat_model", lambda role, cfg, env=None: model)
+    monkeypatch.setattr(
+        staff.researcher,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
 
     out = staff.researcher.researcher_node(
         {"messages": [HumanMessage("research staffd")]},
@@ -225,3 +235,56 @@ def test_researcher_rejects_invalid_tool_args(monkeypatch):
 
     assert out["result"].startswith("invalid tool call:")
     assert "query" in out["result"]
+
+
+FAKE_MCP = [sys.executable, str(Path(__file__).parent / "fakes" / "mcp_server.py")]
+
+
+def test_researcher_includes_mcp_tools(monkeypatch):
+    from staffd.config import McpServerSpec
+    from staffd.mcp.registry import McpRegistry
+    from staffd.staff import researcher
+
+    registry = McpRegistry(
+        [McpServerSpec(name="fake", command=FAKE_MCP, read_only_tools=["echo"])]
+    )
+    registry.start()
+    try:
+        final = "the MCP echo tool said hi"
+        seen: list = []
+
+        class _Recording(_Scripted):
+            def invoke(self, messages, *args, **kwargs):
+                seen.append(messages)
+                return super().invoke(messages, *args, **kwargs)
+
+        model = _Recording(
+            responses=[
+                AIMessage(content='{"tool": "fake__echo", "args": {"text": "hi"}}'),
+                AIMessage(content=final),
+            ]
+        )
+        monkeypatch.setattr(
+            researcher,
+            "invoke_with_resilience",
+            lambda role, cfg, messages, **kwargs: model.invoke(messages),
+        )
+
+        out = researcher.researcher_node(
+            {"messages": [HumanMessage("research staffd")]},
+            {
+                "configurable": {
+                    "app_config": make_cfg(),
+                    "mcp_tools": registry.tools(),
+                }
+            },
+        )
+    finally:
+        registry.stop()
+
+    assert out["result"] == final
+    # the model was told the MCP tool exists and saw its result fed back
+    assert "fake__echo" in seen[0][0].content
+    assert any(
+        isinstance(m, HumanMessage) and m.content == "Tool result: hi" for m in seen[1]
+    )

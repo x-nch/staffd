@@ -70,3 +70,13 @@ def test_ops_config_denies_writes_and_local_exec(ops_policy, cmd):
 )
 def test_ops_config_allows_read_only_commands(ops_policy, cmd):
     check_shell(ops_policy, cmd)
+
+
+def test_path_traversal_token_is_forbidden():
+    import pytest
+    from staffd.config import PermissionSet
+    from staffd.permissions import PermissionDenied, check_shell
+
+    policy = PermissionSet(shell_allow=["cat /var/log/*"])
+    with pytest.raises(PermissionDenied):
+        check_shell(policy, "cat /var/log/../../etc/shadow")

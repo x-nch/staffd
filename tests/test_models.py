@@ -41,6 +41,11 @@ CFG = ModelsConfig(
 )
 
 
+@pytest.fixture(autouse=True)
+def _isolated_breaker(monkeypatch):
+    monkeypatch.setattr(models, "_BREAKER", models.CircuitBreaker())
+
+
 def test_llm_stack_role_builds_wrapper():
     m = build_chat_model("ops", CFG, env={})
     assert isinstance(m, LlmStackChatModel)
@@ -100,8 +105,28 @@ def test_generate_posts_messages_to_chat_endpoint(mock_http):
             {"role": "user", "content": "hi"},
             {"role": "assistant", "content": "hello"},
         ],
-        "tools": False,
+        # llm-stack now types `tools` as a list of OpenAI tool schemas; the
+        # old boolean must not be sent or the request is rejected with 422.
+        # "tools" is deliberately absent.
+        "max_tokens": 1024,
     }
+
+
+def test_generate_sends_max_tokens_and_stop(mock_http):
+    captured = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["payload"] = json.loads(request.content)
+        return httpx.Response(200, json={"content": "ok"})
+
+    mock_http(handler)
+    m = LlmStackChatModel(
+        model_name="ornith", base_url="http://127.0.0.1:8765", max_tokens=256
+    )
+    m.invoke([HumanMessage(content="hi")], stop=["\n<tool_call>"])
+
+    assert captured["payload"]["max_tokens"] == 256
+    assert captured["payload"]["stop"] == ["\n<tool_call>"]
 
 
 def test_generate_accepts_text_key(mock_http):
@@ -183,11 +208,19 @@ def test_invoke_with_resilience_falls_back_and_logs_event(monkeypatch, caplog):
 
 
 def test_invoke_with_resilience_raises_model_unavailable(monkeypatch):
+    from staffd.routing import CircuitBreaker, ModelRouter
+
     monkeypatch.setattr(models.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(models, "build_chat_model", lambda role, cfg, env=None: _Down())
+    monkeypatch.setattr(models, "build_model_for_spec", lambda spec, env: _Down())
 
     with pytest.raises(ModelUnavailable):
-        invoke_with_resilience("supervisor", CFG, [HumanMessage("hi")], env={})
+        invoke_with_resilience(
+            "supervisor",
+            CFG,
+            [HumanMessage("hi")],
+            router=ModelRouter(CFG, breaker=CircuitBreaker()),
+            env={},
+        )
 
 
 def test_invoke_with_resilience_no_fallback_role_raises_model_unavailable(monkeypatch):
@@ -195,3 +228,43 @@ def test_invoke_with_resilience_no_fallback_role_raises_model_unavailable(monkey
 
     with pytest.raises(ModelUnavailable):
         invoke_with_resilience("ops", CFG, [HumanMessage("hi")], model=_Down(), env={})
+
+
+def test_invoke_walks_chain_and_records_breaker(monkeypatch):
+    from staffd.models import invoke_with_resilience
+    from staffd.routing import CircuitBreaker, ModelRouter
+    cfg = ModelsConfig(default_role="a", roles={
+        "a": ModelSpec(provider=Provider.llm_stack, model="m", base_url="http://a", fallback="b"),
+        "b": ModelSpec(provider=Provider.llm_stack, model="m", base_url="http://b"),
+    })
+    calls = []
+
+    class Fake:
+        def __init__(self, url): self.url = url
+        def with_retry(self, **kwargs): return self
+        def invoke(self, messages):
+            calls.append(self.url)
+            if self.url == "http://a":
+                raise RuntimeError("down")
+            return AIMessage(content="ok")
+
+    monkeypatch.setattr("staffd.models.build_model_for_spec", lambda spec, env: Fake(spec.base_url))
+    router = ModelRouter(cfg, breaker=CircuitBreaker(threshold=1))
+    out = invoke_with_resilience("a", cfg, [HumanMessage(content="hi")], router=router)
+    assert out.content == "ok"
+    assert calls == ["http://a", "http://b"]
+    assert not router.breaker.allow(router.key(cfg.roles["a"]))
+    assert router.breaker.allow(router.key(cfg.roles["b"]))
+
+
+def test_prompt_too_large_raises_specific_error():
+    import pytest
+    from langchain_core.messages import HumanMessage
+    from staffd.models import PromptTooLarge, invoke_with_resilience
+
+    cfg = ModelsConfig(default_role="a", roles={
+        "a": ModelSpec(provider=Provider.llm_stack, model="m", base_url="http://x",
+                       capabilities={"max_prompt_chars": 10}),
+    })
+    with pytest.raises(PromptTooLarge):
+        invoke_with_resilience("a", cfg, [HumanMessage(content="x" * 100)])

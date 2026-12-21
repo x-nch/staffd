@@ -1,0 +1,5 @@
+schedules:
+  - {name: morning-briefing, cron: "30 7 * * *", agent: chief-of-staff, prompt: "Run the daily briefing workflow from the chief-of-staff skill. Write it to briefings/ and update the journal.", misfire_policy: run_once, enabled: false}
+  - {name: inbox-scan, cron: "30 12 * * *", agent: chief-of-staff, prompt: "Run the inbox triage workflow.", misfire_policy: run_once, enabled: false}
+  - {name: weekly-review, cron: "0 18 * * 0", agent: chief-of-staff, prompt: "Run the weekly review workflow.", misfire_policy: skip, enabled: false}
+  - {name: session-consolidate, cron: "0 */9 * * *", agent: chief-of-staff, prompt: "Consolidate recent opencode sessions into the session digest.", misfire_policy: run_once, enabled: false}

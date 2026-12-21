@@ -15,6 +15,14 @@ roles:
       - "ssh node-b ls *"
     write_roots: []
     external: []
+    fleet:
+      shell_allow:
+        - "df -h*"
+        - "uptime*"
+        - "free -h*"
+        - "systemctl status *"
+        - "docker ps*"
+        - "git status*"
   researcher:
     shell_allow: []
     write_roots: []
@@ -25,3 +33,37 @@ roles:
       - "~/.xnch/chief-of-staff/drafts"
       - "~/.xnch/chief-of-staff/briefings"
     external: []
+  executor:
+    shell_allow:
+      - "git status*"
+      - "git log --oneline*"
+      - "git diff*"
+      - "ls *"
+      - "df -h*"
+      - "ps aux*"
+      - "ssh node-b systemctl status *"
+      - "ssh node-b ls *"
+    write_roots:
+      - "~/.xnch/chief-of-staff/drafts"
+      - "~/.xnch/chief-of-staff/briefings"
+    external: []
+    fleet:
+      shell_allow:
+        - "git status*"
+        - "git log --oneline*"
+        - "ls *"
+  reviewer:
+    shell_allow:
+      - "git status*"
+      - "git log --oneline*"
+      - "git diff*"
+      - "ls *"
+    write_roots: []
+    external: []
+hosts:
+  defaults:
+    node-a: {address: 192.168.1.10}
+    node-b: {address: 192.168.50.2, jump: x-nch@192.168.1.10}
+  roles:
+    ops: [node-a, node-b]
+    executor: [node-a, node-b]

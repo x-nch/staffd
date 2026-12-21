@@ -1,0 +1,19 @@
+# Pin versions (pkg@1.2.3) for supply-chain stability; unpinned npx -y/uvx fetch latest.
+servers:
+  - name: fetch
+    command: [uvx, mcp-server-fetch]
+    read_only_tools: ["fetch"]
+  - name: ddg
+    command: [uvx, --from, "duckduckgo-mcp-server[browser]", duckduckgo-mcp-server]
+    read_only_tools: ["search"]
+  - name: gmail
+    command: [npx, -y, "@gongrzhe/server-gmail-autoauth-mcp"]
+    read_only_tools: ["search_emails", "read_email", "list_*", "get_*"]
+    approval_tools: ["send_*", "draft_*", "delete_*", "modify_*"]
+  - name: calendar
+    command: [npx, -y, "@gongrzhe/server-calendar-autoauth-mcp"]
+    read_only_tools: ["list_*", "get_*"]
+    approval_tools: ["create_*", "update_*", "delete_*"]
+  # - name: linkedin
+  #   command: [uvx, mcp-server-linkedin@latest]   # READ-ONLY: send_message/connect_with_person are always forbidden
+  #   # stale session: the user re-runs `uvx mcp-server-linkedin@latest --login` themselves

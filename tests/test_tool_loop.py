@@ -162,3 +162,23 @@ def test_real_tool_output_not_flagged():
     out = run_tool_loop(lambda m: AIMessage(content=next(replies)), "sys", [], {"df": df},
                         lambda n, a: None)
     assert "[unverified" not in out["result"]
+
+
+def test_merge_toolset_tools_refuses_shadowing():
+    from langchain_core.tools import tool
+    from staffd.staff.tool_loop import merge_toolset_tools
+
+    @tool
+    def a() -> str:
+        """A"""
+        return "a"
+
+    @tool
+    def b() -> str:
+        """B"""
+        return "b"
+
+    merged, extra = merge_toolset_tools({"a": a}, {"a": b, "c": b})
+    assert set(merged) == {"a", "c"}
+    assert set(extra) == {"c"}
+    assert merged["a"] is a          # builtin wins over a shadowing toolset tool

@@ -25,6 +25,6 @@ staff:
 workers:
   max_concurrency: 3
   job_timeout_minutes: 30
-# skills:
-#   dirs: [~/.agents/skills]   # enable to expose load_skill
-#   max_chars: 8000
+skills:
+  dirs: [~/.agents/skills]
+  max_chars: 8000

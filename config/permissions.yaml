@@ -7,6 +7,8 @@ roles:
       - "git diff*"
       - "launchctl list*"
       - "ps aux*"
+      - "ls ~/to-post*"
+      - "cat ~/to-post/*"
       - "df -h*"
       - "ssh node-b systemctl status *"
       - "ssh node-b cat /var/log/*"
@@ -32,6 +34,7 @@ roles:
     write_roots:
       - "~/.xnch/chief-of-staff/drafts"
       - "~/.xnch/chief-of-staff/briefings"
+      - "~/to-post"
     external: []
   executor:
     shell_allow:

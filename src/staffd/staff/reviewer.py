@@ -4,7 +4,7 @@ from ..config import AppConfig
 from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import run_shell
-from .tool_loop import run_tool_loop
+from .tool_loop import merge_toolset_tools, run_tool_loop
 
 PROMPT = (
     "You are the reviewer staff member. You critique work before it ships: read the diff, "
@@ -34,4 +34,15 @@ def reviewer_node(state: StaffState, config: RunnableConfig) -> dict:
     def invoke(messages):
         return invoke_with_resilience("reviewer", cfg.models, messages)
 
-    return run_tool_loop(invoke, PROMPT, state.get("messages", []), {"run_shell": run_shell}, _validate)
+    configured = config["configurable"].get("toolset_tools", {}).get("reviewer", {})
+    tools, extra = merge_toolset_tools({"run_shell": run_shell}, configured)
+    prompt = PROMPT
+    if extra:
+        prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(
+            f"{name} - {tool.description}" for name, tool in extra.items()
+        )
+    def validate(name: str, args: dict) -> str | None:
+        if name in extra:
+            return None
+        return _validate(name, args)
+    return run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)

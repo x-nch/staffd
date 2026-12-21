@@ -4,7 +4,7 @@ from ..config import AppConfig
 from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import write_draft
-from .tool_loop import run_tool_loop
+from .tool_loop import merge_toolset_tools, run_tool_loop
 
 PROMPT = (
     "You are the drafter staff member. You can save drafts with write_draft. To save a "
@@ -39,5 +39,15 @@ def drafter_node(state: StaffState, config: RunnableConfig) -> dict:
     def invoke(messages):
         return invoke_with_resilience("drafter", cfg.models, messages)
 
-    tools = {"write_draft": write_draft}
-    return run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)
+    configured = config["configurable"].get("toolset_tools", {}).get("drafter", {})
+    tools, extra = merge_toolset_tools({"write_draft": write_draft}, configured)
+    prompt = PROMPT
+    if extra:
+        prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(
+            f"{name} - {tool.description}" for name, tool in extra.items()
+        )
+    def validate(name: str, args: dict) -> str | None:
+        if name in extra:
+            return None
+        return _validate(name, args)
+    return run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)

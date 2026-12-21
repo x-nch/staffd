@@ -7,7 +7,7 @@ from .config import AppConfig
 from .dispatch import make_dispatch_tool
 from .models import invoke_with_resilience
 from .skills import SkillInfo
-from .staff.tool_loop import run_tool_loop
+from .staff.tool_loop import merge_toolset_tools, run_tool_loop
 from .state import StaffState
 from .tools.skills import load_skill_tool
 
@@ -45,7 +45,10 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
     def invoke(messages: list[BaseMessage]) -> BaseMessage:
         return invoke_with_resilience("supervisor", cfg.models, messages)
 
-    tools = {"load_skill": load_skill_tool(skills, cfg.skills.max_chars)}
+    configured = config["configurable"].get("toolset_tools", {}).get("supervisor", {})
+    tools, extra = merge_toolset_tools(
+        {"load_skill": load_skill_tool(skills, cfg.skills.max_chars)}, configured
+    )
     if runner is not None:
         dispatchable = sorted(name for name in cfg.staff if name != "supervisor")
         tools["dispatch_agent"] = make_dispatch_tool(

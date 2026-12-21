@@ -1,4 +1,5 @@
 import json
+import logging
 from collections.abc import Callable
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -6,6 +7,8 @@ from langchain_core.tools import BaseTool
 
 from ..approval_protocol import ApprovalRequired
 from ..permissions import PermissionDenied
+
+logger = logging.getLogger("staffd.tool_loop")
 
 MAX_TOOL_ROUNDS = 2
 MAX_HISTORY_CHARS = 12000
@@ -79,6 +82,23 @@ _OUTPUT_HINTS = ("```", "Filesystem", "Mounted on", "$ ")
 
 def looks_like_command_output(text: str) -> bool:
     return any(hint in text for hint in _OUTPUT_HINTS)
+
+
+def merge_toolset_tools(
+    builtin: dict[str, BaseTool], configured: dict[str, BaseTool]
+) -> tuple[dict[str, BaseTool], dict[str, BaseTool]]:
+    """Merge toolset tools over builtin tools, refusing to shadow them.
+
+    Shadowing a builtin would also bypass its role check in _validate, so the
+    builtin wins and the collision is logged. Returns (tools, merged_toolset_tools).
+    """
+    extra: dict[str, BaseTool] = {}
+    for name, tool in configured.items():
+        if name in builtin:
+            logger.warning("toolset tool %r shadows a builtin tool; skipping", name)
+            continue
+        extra[name] = tool
+    return {**builtin, **extra}, extra
 
 
 def run_tool_loop(

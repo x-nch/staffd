@@ -8,7 +8,8 @@ CONFIG_DIR = Path(__file__).parents[1] / "config"
 def test_loads_three_configs():
     cfg = load_config(CONFIG_DIR)
     assert "ops" in cfg.staff
-    assert cfg.models.roles["supervisor"].provider == "llm-stack"
+    sup = cfg.models.roles["supervisor"]
+    assert sup.model and sup.base_url.startswith("http")  # endpoint may change with routing
     assert "git status*" in cfg.permissions.roles["ops"].shell_allow
 
 

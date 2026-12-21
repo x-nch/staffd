@@ -63,3 +63,25 @@ roles:
   #     provider: llm-stack
   #     model: <local model>
   #     base_url: http://127.0.0.1:8080   # via autossh tunnel to node-b
+
+  # SubQ-Savant via the opencode gateway (https://opencode.ai/inference/openai/v1).
+  # Works when the free quota allows or the account is on a paid plan; conservative
+  # capability defaults until verified. Key: OPENCODE_API_KEY in secrets.env.
+  subq:
+    provider: cloud
+    model: subq-savant-1.4-free
+    base_url: https://opencode.ai/inference/openai/v1
+    api_key_env: OPENCODE_API_KEY
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
+
+  # Nemotron free tier via OpenRouter (workspace xnch-systems). Key: OPENROUTER_API_KEY.
+  nemotron:
+    provider: cloud
+    model: nvidia/nemotron-3.5-lightning:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000}
+    requires: {min_context: 8192}

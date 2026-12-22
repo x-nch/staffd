@@ -42,6 +42,8 @@ def fallback_names(spec: ModelSpec) -> list[str]:
 class ModelsConfig(BaseModel):
     default_role: str
     roles: dict[str, ModelSpec]
+    # Chat picker name (qwen, ornith) -> role in ``roles`` for direct chat.
+    chat_models: dict[str, str] = Field(default_factory=dict)
 
 
 class FleetHost(BaseModel):
@@ -77,6 +79,12 @@ class ServiceConfig(BaseModel):
     token_env: str = "STAFFD_API_TOKEN"
     a2a_token_env: str = "STAFFD_A2A_TOKEN"
     allow_unauthenticated: bool = False
+    cors_origins: list[str] = Field(default_factory=list)
+
+
+class OpencodeConfig(BaseModel):
+    agents: list[str] = Field(default_factory=list)   # allow-listed opencode agents
+    timeout_s: int = 300
 
 
 class WorkersConfig(BaseModel):
@@ -198,6 +206,7 @@ class AppConfig(BaseModel):
     permissions: PermissionsConfig
     service: ServiceConfig
     workers: WorkersConfig = Field(default_factory=WorkersConfig)
+    opencode: OpencodeConfig = Field(default_factory=OpencodeConfig)
     a2a: A2aPolicy = Field(default_factory=A2aPolicy)
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
@@ -220,6 +229,7 @@ def load_config(config_dir: Path) -> AppConfig:
     permissions = PermissionsConfig(**_load_yaml(config_dir / "permissions.yaml"))
     service = ServiceConfig(**staff_raw.get("service", {}))
     workers = WorkersConfig(**staff_raw.get("workers", {}))
+    opencode = OpencodeConfig(**(staff_raw.get("opencode") or {}))
     a2a = A2aPolicy(**(staff_raw.get("a2a") or {}))
     schedule_path = config_dir / "schedule.yaml"
     schedules = SchedulesConfig()
@@ -248,5 +258,6 @@ def load_config(config_dir: Path) -> AppConfig:
         schedules=schedules,
         mcp=mcp,
         skills=skills,
+        opencode=opencode,
         toolsets=toolsets,
     )

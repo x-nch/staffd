@@ -9,6 +9,7 @@ from .models import invoke_with_resilience
 from .skills import SkillInfo
 from .staff.tool_loop import merge_toolset_tools, run_tool_loop
 from .state import StaffState
+from .tools.opencode_dispatch import opencode_dispatch_tool
 from .tools.skills import load_skill_tool
 
 logger = logging.getLogger("staffd.supervisor")
@@ -26,9 +27,16 @@ PROMPT = (
     "For tasks that need both reading files and writing output, choose executor directly."
 )
 
+OPENCODE_PROMPT = (
+    'You can run an opencode agent on this Mac with {{"tool": "opencode_dispatch", '
+    '"args": {{"agent": "<agent>", "prompt": "<task>"}}}} (allow-listed agents: {agents}). '
+    "Use it when that agent is better suited than the staff; its output comes back as a "
+    "Tool result."
+)
+
 
 def _validate(name: str, args: dict) -> str | None:
-    if name == "dispatch_agent":
+    if name in ("dispatch_agent", "opencode_dispatch"):
         for field in ("agent", "prompt"):
             value = args.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -58,7 +66,13 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
         tools["dispatch_agent"] = make_dispatch_tool(
             dispatchable, runner, depth, dict(config["configurable"])
         )
-    out = run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, _validate)
+    prompt = PROMPT
+    if cfg.opencode.agents:
+        tools["opencode_dispatch"] = opencode_dispatch_tool(
+            timeout=float(cfg.opencode.timeout_s)
+        )
+        prompt += " " + OPENCODE_PROMPT.format(agents=", ".join(cfg.opencode.agents))
+    out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, _validate)
     reply = out["result"].strip()
     first_line = reply.splitlines()[0].strip().strip(".,:") if reply else ""
     if first_line in ROSTER:

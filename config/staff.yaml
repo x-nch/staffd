@@ -1,8 +1,13 @@
 workspace: ~/.xnch/chief-of-staff
 service:
-  allow_unauthenticated: true
+  allow_unauthenticated: true   # loopback only; STAFFD_API_TOKEN (set) enforces auth regardless
   host: 127.0.0.1
   port: 4700
+  cors_origins:   # local UI dev servers
+    - http://localhost:5173
+    - http://127.0.0.1:5173
+    - http://localhost:3000
+    - http://127.0.0.1:3000
 staff:
   supervisor:
     mission: Plan and route work to staff.
@@ -43,3 +48,6 @@ skills:
 #   card:
 #     delegate_urls:
 #       - http://127.0.0.1:4701/a2a
+opencode:
+  agents: [chief-of-staff, night-shift]   # allow-listed opencode agents the supervisor may dispatch to
+  timeout_s: 300

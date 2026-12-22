@@ -14,3 +14,10 @@ def mock_http(monkeypatch):
         monkeypatch.setattr("staffd.models.httpx.Client", factory)
 
     return install
+
+
+@pytest.fixture(autouse=True)
+def _no_live_tokens(monkeypatch):
+    """Tests must not inherit the operator's real API tokens from the shell."""
+    monkeypatch.delenv("STAFFD_API_TOKEN", raising=False)
+    monkeypatch.delenv("STAFFD_A2A_TOKEN", raising=False)

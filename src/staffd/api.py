@@ -3,6 +3,7 @@ import hmac
 import json
 import logging
 import os
+import queue
 import threading
 import time
 import uuid
@@ -13,13 +14,15 @@ from typing import Annotated, TypeVar
 
 import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     JSONResponse,
     PlainTextResponse,
     Response,
     StreamingResponse,
 )
-from langchain_core.messages import HumanMessage
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.state import CompiledStateGraph
@@ -43,6 +46,11 @@ from .state import final_result
 from .skills import discover_skills
 from .tools import fleet, shell, workspace
 from .tools.a2a_delegate import is_allowlisted, url_origin
+from .tools.opencode_dispatch import (
+    OpencodeDenied,
+    configure_opencode,
+    opencode_dispatch_tool,
+)
 from .toolsets import ToolsetError, ToolsetRegistry
 from .worker import WorkerPool
 
@@ -192,6 +200,7 @@ class RunRequest(BaseModel):
     mode: str = "background"
     agent: str = "supervisor"
     origin: str = ""
+    style: str | None = None   # ephemeral model instruction; never persisted
 
 
 class ResumeRequest(BaseModel):
@@ -201,6 +210,27 @@ class ResumeRequest(BaseModel):
 
 class JobResumeRequest(BaseModel):
     decision: str
+
+
+class ChatRequest(BaseModel):
+    thread_id: str
+    message: str
+    agent: str = "supervisor"   # staff role, or "opencode:<allow-listed agent>"
+    mode: str = "background"
+    style: str | None = None   # ephemeral model instruction (e.g. voice style)
+    ephemeral: bool = False    # run without a checkpointer: nothing is persisted
+
+
+def _message_role(message) -> str:
+    if isinstance(message, HumanMessage):
+        return "user"
+    if isinstance(message, AIMessage):
+        return "assistant"
+    if isinstance(message, ToolMessage):
+        return "tool"
+    if isinstance(message, SystemMessage):
+        return "system"
+    return "other"
 
 
 def _sse(event: str, payload: dict) -> str:
@@ -218,6 +248,7 @@ def create_app(
     workspace.configure_permissions(cfg.permissions)
     fleet.configure_fleet(cfg.permissions.hosts)
     fleet.configure_permissions(cfg.permissions)
+    configure_opencode(cfg.opencode.agents)
     skills = discover_skills(cfg.skills.dirs)
     setup_logging(cfg.staff["ops"].workspace / "state/logs/staffd.log")
 
@@ -228,6 +259,10 @@ def create_app(
         checkpointer = stack.enter_context(SqliteSaver.from_conn_string(str(db)))
 
     graph = build_graph(cfg, checkpointer)
+    # Ephemeral chat runs on a checkpoint-free twin of the graph: nothing it
+    # does is written to the thread store, and there is nothing to resume.
+    ephemeral_graph = build_graph(cfg, None)
+    ephemeral_runner = make_subgraph_runner(ephemeral_graph)
     store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
     registry = McpRegistry(cfg.mcp.servers)
     mcp_enabled = any(spec.enabled for spec in cfg.mcp.servers)
@@ -285,6 +320,13 @@ def create_app(
             stack.close()
 
     app = FastAPI(title="staffd", lifespan=lifespan)
+    if cfg.service.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cfg.service.cors_origins,
+            allow_methods=["*"],
+            allow_headers=["authorization", "content-type"],
+        )
     app.state.config = cfg
     app.state.checkpointer = checkpointer
     app.state.graph = graph
@@ -536,6 +578,16 @@ def create_app(
             "tools": sorted(tools),
         }
 
+    @app.get("/agents", dependencies=[Depends(require_token)])
+    def agents() -> dict:
+        """Everything a client may pick as a chat target: staffd staff roles, the
+        allow-listed opencode agents on this Mac, and the local chat models."""
+        return {
+            "staff": sorted(cfg.staff),
+            "opencode": list(cfg.opencode.agents),
+            "chat_models": sorted(cfg.models.chat_models),
+        }
+
     @app.post("/admin/reload", dependencies=[Depends(require_token)])
     def admin_reload() -> dict:
         """Re-read toolsets.yaml and swap the registry for new runs.
@@ -563,8 +615,14 @@ def create_app(
 
     def _entry_state(req: RunRequest) -> dict:
         entry_state: dict = {"messages": [HumanMessage(req.message)]}
-        if req.agent and req.agent != "supervisor" and req.agent in cfg.staff:
-            entry_state["direct_agent"] = req.agent
+        if req.style:
+            entry_state["style"] = req.style
+        if req.agent and req.agent != "supervisor":
+            if req.agent in cfg.staff:
+                entry_state["direct_agent"] = req.agent
+            elif req.agent in cfg.models.chat_models:
+                entry_state["direct_agent"] = "assistant"
+                entry_state["chat_model"] = req.agent
         return entry_state
 
     @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
@@ -581,45 +639,124 @@ def create_app(
         pool.submit(job)
         return {"job_id": job.id, "thread_id": req.thread_id, "status": job.status.value}
 
+    @app.post("/chat", dependencies=[Depends(require_token)])
+    def chat(req: ChatRequest):
+        """One chat turn. Staff backends run through the graph like /run;
+        ``opencode:<agent>`` runs that opencode agent inline (sync only).
+
+        ``ephemeral`` runs on a checkpoint-free graph: the turn is answered but
+        nothing is persisted, so it can never be resumed or approved later.
+        """
+        if req.agent.startswith("opencode:"):
+            name = req.agent.split(":", 1)[1]
+            if req.mode != "sync":
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "opencode backends are sync-only"},
+                )
+            tool = opencode_dispatch_tool(timeout=float(cfg.opencode.timeout_s))
+            try:
+                reply = tool.invoke({"agent": name, "prompt": req.message})
+            except OpencodeDenied as exc:
+                return JSONResponse(status_code=400, content={"detail": str(exc)})
+            return {"thread_id": req.thread_id, "backend": req.agent, "reply": reply}
+        if req.ephemeral:
+            if req.mode != "sync":
+                return JSONResponse(
+                    status_code=400,
+                    content={"detail": "ephemeral chats are sync-only"},
+                )
+            run_req = RunRequest(
+                thread_id=req.thread_id, message=req.message, agent=req.agent,
+                style=req.style,
+            )
+            conf = _cfg(req.thread_id)
+            conf["configurable"]["dispatch_runner"] = ephemeral_runner
+            out = _invoke_as(
+                "", lambda: ephemeral_graph.invoke(_entry_state(run_req), config=conf)
+            )
+            return {**_shape(req.thread_id, out), "ephemeral": True}
+        run_req = RunRequest(
+            thread_id=req.thread_id,
+            message=req.message,
+            mode=req.mode,
+            agent=req.agent,
+            style=req.style,
+        )
+        return run(run_req)
+
+    @app.get("/threads/{thread_id}/messages", dependencies=[Depends(require_token)])
+    def thread_messages(thread_id: str):
+        """The conversation stored in the thread's checkpoint, oldest first."""
+        snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
+        messages = snapshot.values.get("messages", []) if snapshot else []
+        return {
+            "thread_id": thread_id,
+            "messages": [
+                {"role": _message_role(m), "content": m.content}
+                for m in messages
+                if isinstance(m.content, str)
+            ],
+        }
+
     @app.post("/run/stream", dependencies=[Depends(require_token)])
-    async def run_stream(req: RunRequest):
+    def run_stream(req: RunRequest):
         """Stream a run as server-sent events; no background job is created.
 
-        Events are deliberately small: node starts/ends become
-        ``agent_started``/``agent_finished``, tool starts become
-        ``tool_called`` with only the tool name (never input or output), and
-        the root output becomes ``final``. A failure is reported as an
-        ``error`` event because the response has already started streaming.
+        The graph is invoked synchronously in a worker thread - the checkpointer
+        is sync (SqliteSaver), so async graph APIs are not available. A callback
+        handler captures the same event semantics as before: node starts/ends
+        become ``agent_started``/``agent_finished``, tool starts become
+        ``tool_called`` with only the tool name (never input or output), and the
+        root output becomes ``final``. A failure is reported as an ``error``
+        event because the response has already started streaming.
         """
         logger.info("run/stream thread_id=%s", req.thread_id)
+        events: queue.Queue = queue.Queue()
 
-        async def _events():
+        class _ToolEvents(BaseCallbackHandler):
+            """Tool starts -> SSE lines (name only, never input or output)."""
+
+            def on_tool_start(self, serialized, input_str, **kwargs) -> None:
+                events.put(_sse("tool_called", {"tool": (serialized or {}).get("name") or ""}))
+
+        def _run() -> None:
             out: dict = {}
             try:
-                async for event in graph.astream_events(
-                    _entry_state(req), config=_cfg(req.thread_id), version="v2"
-                ):
-                    kind = event.get("event")
-                    name = event.get("name") or ""
-                    node = (event.get("metadata") or {}).get("langgraph_node")
-                    if kind in ("on_chain_start", "on_chain_end") and node == name:
-                        label = (
-                            "agent_started"
-                            if kind == "on_chain_start"
-                            else "agent_finished"
-                        )
-                        yield _sse(label, {"agent": name})
-                    elif kind == "on_tool_start":
-                        yield _sse("tool_called", {"tool": name})
-                    elif kind == "on_chain_end" and not event.get("parent_ids"):
-                        out = event.get("data", {}).get("output") or {}
+                stream = graph.stream(
+                    _entry_state(req),
+                    config={**_cfg(req.thread_id), "callbacks": [_ToolEvents()]},
+                    stream_mode=["tasks", "values"],
+                )
+                for mode, chunk in stream:
+                    if mode == "values":
+                        out = chunk
+                    elif "result" in chunk or "error" in chunk:
+                        events.put(_sse("agent_finished", {"agent": chunk.get("name") or ""}))
+                    else:
+                        events.put(_sse("agent_started", {"agent": chunk.get("name") or ""}))
             except Exception as exc:  # noqa: BLE001 - the stream reports, never dies
                 logger.exception("run/stream thread_id=%s failed", req.thread_id)
-                yield _sse("error", {"detail": str(exc)})
+                events.put(("error", str(exc)))
                 return
-            yield _sse(
-                "final", {"result": final_result(out), "thread_id": req.thread_id}
-            )
+            events.put(("final", out))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _events() -> Iterator[str]:
+            while True:
+                item = events.get()
+                if isinstance(item, tuple):
+                    kind, payload = item
+                    if kind == "error":
+                        yield _sse("error", {"detail": payload})
+                    else:
+                        yield _sse(
+                            "final",
+                            {"result": final_result(payload), "thread_id": req.thread_id},
+                        )
+                    return
+                yield item
 
         return StreamingResponse(_events(), media_type="text/event-stream")
 

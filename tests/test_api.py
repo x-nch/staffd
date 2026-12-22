@@ -90,6 +90,131 @@ def test_run_returns_thread_id_and_result(monkeypatch, tmp_path):
     assert r.json() == {"thread_id": "run-1", "result": "all services up"}
 
 
+def test_chat_staff_backend_then_thread_messages(monkeypatch, tmp_path):
+    from staffd import staff, supervisor
+
+    _patch_invoke(monkeypatch, supervisor, _scripted(["ops", "FINISH"]))
+    _patch_invoke(monkeypatch, staff.ops, _scripted(["all services up"]))
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={"thread_id": "c-1", "message": "check services",
+                                  "mode": "sync"})
+    assert r.status_code == 200
+    assert r.json() == {"thread_id": "c-1", "result": "all services up"}
+
+    r = client.get("/threads/c-1/messages")
+    assert r.status_code == 200
+    msgs = r.json()["messages"]
+    assert msgs[0] == {"role": "user", "content": "check services"}
+    assert any(m["role"] == "assistant" and m["content"] == "ops" for m in msgs)
+
+
+def test_chat_opencode_backend_runs_inline(monkeypatch, tmp_path):
+    from langchain_core.tools import tool
+
+    from staffd import api
+
+    @tool
+    def fake_opencode(agent: str, prompt: str) -> str:
+        """Run a fake opencode agent."""
+        return f"fake {agent}: {prompt}"
+
+    monkeypatch.setattr(api, "opencode_dispatch_tool", lambda **kwargs: fake_opencode)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={
+        "thread_id": "c-2", "message": "draft it", "agent": "opencode:night-shift",
+        "mode": "sync",
+    })
+    assert r.status_code == 200
+    assert r.json()["reply"] == "fake night-shift: draft it"
+    assert r.json()["backend"] == "opencode:night-shift"
+
+
+def test_chat_opencode_backend_is_sync_only_and_allow_listed(monkeypatch, tmp_path):
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={
+        "thread_id": "c-3", "message": "x", "agent": "opencode:night-shift",
+    })
+    assert r.status_code == 400
+    assert "sync-only" in r.json()["detail"]
+
+    r = client.post("/chat", json={
+        "thread_id": "c-3", "message": "x", "agent": "opencode:not-allowlisted",
+        "mode": "sync",
+    })
+    assert r.status_code == 400
+    assert "not allow-listed" in r.json()["detail"]
+
+
+def test_cors_preflight_only_for_configured_origins(monkeypatch, tmp_path):
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    ok = client.options(
+        "/agents",
+        headers={"Origin": "http://localhost:5173", "Access-Control-Request-Method": "GET"},
+    )
+    assert ok.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    bad = client.options(
+        "/agents",
+        headers={"Origin": "http://evil.example", "Access-Control-Request-Method": "GET"},
+    )
+    assert "access-control-allow-origin" not in bad.headers
+
+
+def test_chat_qwen_backend_uses_assistant_node(monkeypatch, tmp_path):
+    from staffd import staff
+
+    _patch_invoke(monkeypatch, staff.assistant, _scripted(["hi from qwen"]))
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={"thread_id": "c-4", "message": "hello",
+                                  "agent": "qwen", "mode": "sync"})
+    assert r.status_code == 200
+    assert r.json() == {"thread_id": "c-4", "result": "hi from qwen"}
+
+    msgs = client.get("/threads/c-4/messages").json()["messages"]
+    assert msgs[0] == {"role": "user", "content": "hello"}
+    assert any(m["role"] == "assistant" and m["content"] == "hi from qwen" for m in msgs)
+
+
+def test_chat_ephemeral_is_not_persisted(monkeypatch, tmp_path):
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    from staffd import staff
+
+    _patch_invoke(monkeypatch, staff.assistant, _scripted(["hi eph"]))
+    with SqliteSaver.from_conn_string(str(tmp_path / "cp.db")) as saver:
+        app = create_app(config_dir=_config_dir(tmp_path), checkpointer=saver)
+        client = TestClient(app)
+
+        r = client.post("/chat", json={
+            "thread_id": "eph-1", "message": "hello", "agent": "qwen",
+            "mode": "sync", "ephemeral": True,
+        })
+
+        assert r.status_code == 200
+        assert r.json()["result"] == "hi eph"
+        assert r.json()["ephemeral"] is True
+        # the checkpointer never saw the turn
+        assert client.get("/threads/eph-1/messages").json()["messages"] == []
+
+
+def test_chat_ephemeral_is_sync_only(tmp_path):
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    r = client.post("/chat", json={
+        "thread_id": "eph-2", "message": "hello", "ephemeral": True,
+    })
+    assert r.status_code == 400
+    assert "sync-only" in r.json()["detail"]
+
+
 def test_run_interrupts_then_resume_marks_draft_approved(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "staffd.api.build_graph",
@@ -142,6 +267,17 @@ def test_health(monkeypatch):
     assert r.json()["status"] == "ok"
 
 
+def test_agents_lists_staff_and_opencode(monkeypatch):
+    monkeypatch.delenv("STAFFD_API_TOKEN", raising=False)
+    app = create_app(checkpointer=InMemorySaver())
+    r = TestClient(app).get("/agents")
+    assert r.status_code == 200
+    body = r.json()
+    assert "supervisor" in body["staff"]
+    assert body["opencode"] == ["chief-of-staff", "night-shift"]
+    assert {"qwen", "ornith"} <= set(body["chat_models"])
+
+
 def test_api_rejects_missing_or_wrong_token(monkeypatch):
     monkeypatch.setenv("STAFFD_API_TOKEN", "s3cret")
     app = create_app(checkpointer=InMemorySaver())
@@ -150,6 +286,7 @@ def test_api_rejects_missing_or_wrong_token(monkeypatch):
     assert client.get("/jobs", headers={"Authorization": "Bearer wrong"}).status_code == 401
     assert client.get("/schedule").status_code == 401
     assert client.get("/mcp").status_code == 401
+    assert client.get("/agents").status_code == 401
     assert client.get("/jobs", headers={"Authorization": "Bearer s3cret"}).status_code == 200
     assert client.get("/health").status_code == 200  # exempt
 
@@ -238,28 +375,10 @@ def test_sync_mode_preserves_old_contract(monkeypatch, tmp_path):
     assert r.json() == {"thread_id": "s-1", "result": "ok"}
 
 
-class _StreamGraph:
-    """Scripted graph double for /run/stream: replays raw astream_events events."""
-
-    def __init__(self, events: list[dict]):
-        self.events = events
-
-    async def astream_events(self, input, config=None, version="v2"):
-        for event in self.events:
-            yield event
-
-
 class _BoomGraph:
-    """Graph double whose stream raises part-way, after one node start."""
+    """Graph double whose stream raises."""
 
-    async def astream_events(self, input, config=None, version="v2"):
-        yield {
-            "event": "on_chain_start",
-            "name": "supervisor",
-            "parent_ids": ["root"],
-            "metadata": {"langgraph_node": "supervisor"},
-            "data": {},
-        }
+    def stream(self, input, config=None, stream_mode=None):
         raise RuntimeError("model exploded")
 
 
@@ -272,31 +391,26 @@ def _sse_events(body: str) -> list[dict]:
 
 
 def test_run_stream_emits_agent_tool_and_final_events(monkeypatch, tmp_path):
-    events = [
-        {"event": "on_chain_start", "name": "supervisor", "parent_ids": ["root"],
-         "metadata": {"langgraph_node": "supervisor"}, "data": {}},
-        {"event": "on_tool_start", "name": "fleet_status", "parent_ids": ["x"],
-         "metadata": {"langgraph_node": "supervisor"},
-         "data": {"input": {"host": "mac"}}},
-        {"event": "on_tool_end", "name": "fleet_status", "parent_ids": ["x"],
-         "metadata": {"langgraph_node": "supervisor"},
-         "data": {"output": "SECRET TOOL OUTPUT"}},
-        {"event": "on_chain_end", "name": "supervisor", "parent_ids": ["root"],
-         "metadata": {"langgraph_node": "supervisor"}, "data": {"output": {}}},
-        {"event": "on_chain_start", "name": "ops", "parent_ids": ["root"],
-         "metadata": {"langgraph_node": "ops"}, "data": {}},
-        {"event": "on_chain_end", "name": "ops", "parent_ids": ["root"],
-         "metadata": {"langgraph_node": "ops"}, "data": {"output": {}}},
-        {"event": "on_chain_end", "name": "LangGraph", "parent_ids": [],
-         "metadata": {}, "data": {"output": {"result": "all services up"}}},
-    ]
-    monkeypatch.setattr(
-        "staffd.api.build_graph", lambda cfg, checkpointer: _StreamGraph(events)
-    )
-    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
-    client = TestClient(app)
+    from langgraph.checkpoint.sqlite import SqliteSaver
 
-    r = client.post("/run/stream", json={"thread_id": "st-1", "message": "check"})
+    from staffd import staff, supervisor
+
+    # Regression: the deployed checkpointer is the sync SqliteSaver, which has
+    # no async methods - the stream must work on it, not only on InMemorySaver.
+    _patch_invoke(monkeypatch, supervisor, _scripted(["ops", "FINISH"]))
+    _patch_invoke(
+        monkeypatch,
+        staff.ops,
+        _scripted([
+            '{"tool": "run_shell", "args": {"command": "git status", "role": "ops"}}',
+            "all services up",
+        ]),
+    )
+    with SqliteSaver.from_conn_string(str(tmp_path / "cp.db")) as saver:
+        app = create_app(config_dir=_config_dir(tmp_path), checkpointer=saver)
+        client = TestClient(app)
+
+        r = client.post("/run/stream", json={"thread_id": "st-1", "message": "check"})
 
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
@@ -304,13 +418,12 @@ def test_run_stream_emits_agent_tool_and_final_events(monkeypatch, tmp_path):
     assert {"event": "agent_started", "agent": "supervisor"} in parsed
     assert {"event": "agent_started", "agent": "ops"} in parsed
     assert {"event": "agent_finished", "agent": "ops"} in parsed
-    assert {"event": "tool_called", "tool": "fleet_status"} in parsed
+    assert {"event": "tool_called", "tool": "run_shell"} in parsed
     assert parsed[-1] == {
         "event": "final", "result": "all services up", "thread_id": "st-1"
     }
-    # tool output (and tool input) never leaves the process
-    assert "SECRET TOOL OUTPUT" not in r.text
-    assert "host" not in r.text
+    # tool input and output never leave the process
+    assert "git status" not in r.text
 
 
 def test_run_stream_reports_error_event(monkeypatch, tmp_path):

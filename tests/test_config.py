@@ -54,7 +54,8 @@ def _write_minimal(tmp_path):
     (tmp_path / "permissions.yaml").write_text(yaml.safe_dump({"roles": {}}))
 
 
-def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None, a2a=None):
+def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None, a2a=None,
+          opencode=None):
     import yaml
 
     from staffd.config import load_config
@@ -73,6 +74,8 @@ def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None, a2a=
     }
     if a2a is not None:
         staff_raw["a2a"] = a2a
+    if opencode is not None:
+        staff_raw["opencode"] = opencode
     (tmp_path / "staff.yaml").write_text(yaml.safe_dump(staff_raw))
     (tmp_path / "permissions.yaml").write_text(
         yaml.safe_dump(permissions if permissions is not None else {"roles": {}})
@@ -204,6 +207,24 @@ def test_a2a_card_defaults_when_missing(tmp_path):
     assert cfg.a2a.card.public_url == "http://127.0.0.1:4700/a2a"
     assert cfg.a2a.card.max_text_chars == 20000
     assert cfg.a2a.card.max_streams == 8
+
+
+def test_opencode_agents_parse_and_default(tmp_path):
+    cfg = _load(tmp_path / "a", opencode={"agents": ["night-shift"], "timeout_s": 42})
+    assert cfg.opencode.agents == ["night-shift"]
+    assert cfg.opencode.timeout_s == 42
+    cfg = _load(tmp_path / "b")
+    assert cfg.opencode.agents == []
+    assert cfg.opencode.timeout_s == 300
+
+
+def test_chat_models_parse_and_default(tmp_path):
+    cfg = _load(
+        tmp_path / "a",
+        models={"default_role": "a", "roles": {}, "chat_models": {"qwen": "sup"}},
+    )
+    assert cfg.models.chat_models == {"qwen": "sup"}
+    assert _load(tmp_path / "b").models.chat_models == {}
 
 
 def test_real_config_grants_no_python_pytest_allowlist():

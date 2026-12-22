@@ -12,6 +12,8 @@ class StaffState(TypedDict, total=False):
     pending_approval: dict | None
     dispatch_depth: int
     direct_agent: str
+    chat_model: str
+    style: str | None
 
 
 def final_result(out: dict) -> str:

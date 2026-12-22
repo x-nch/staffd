@@ -291,6 +291,103 @@ def test_supervisor_inexact_reply_does_not_dispatch(monkeypatch):
     assert out["next"] == "FINISH"
 
 
+def test_supervisor_offers_opencode_dispatch_when_configured(monkeypatch):
+    from langchain_core.tools import tool
+
+    from staffd import supervisor
+
+    @tool
+    def fake_opencode(agent: str, prompt: str) -> str:
+        """Run a fake opencode agent."""
+        return f"ran {agent}: {prompt}"
+
+    monkeypatch.setattr(supervisor, "opencode_dispatch_tool", lambda **kwargs: fake_opencode)
+    _patch_invoke(
+        monkeypatch,
+        supervisor,
+        _scripted([
+            '{"tool": "opencode_dispatch", "args": {"agent": "night-shift", "prompt": "do it"}}',
+            "FINISH",
+        ]),
+    )
+    cfg = make_cfg()
+    cfg.opencode.agents = ["night-shift"]
+    out = supervisor.supervisor_node(
+        {"messages": [HumanMessage("go")]},
+        {"configurable": {"app_config": cfg}},
+    )
+    assert any("ran night-shift" in str(m.content) for m in out["messages"])
+
+
+def test_opencode_dispatch_rejects_missing_prompt(monkeypatch):
+    from staffd import supervisor
+
+    _patch_invoke(
+        monkeypatch,
+        supervisor,
+        _scripted(['{"tool": "opencode_dispatch", "args": {"agent": "night-shift"}}']),
+    )
+    cfg = make_cfg()
+    cfg.opencode.agents = ["night-shift"]
+    out = supervisor.supervisor_node(
+        {"messages": [HumanMessage("go")]},
+        {"configurable": {"app_config": cfg}},
+    )
+    assert any("invalid tool call" in str(m.content) for m in out["messages"])
+
+
+def test_assistant_chat_model_direct_entry(monkeypatch):
+    from staffd import staff
+    from staffd.graph import build_graph
+
+    cfg = make_cfg()
+    cfg.models.chat_models = {"qwen": "supervisor"}
+    _patch_invoke(monkeypatch, staff.assistant, _scripted(["hello from qwen"]))
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("hi")], "direct_agent": "assistant", "chat_model": "qwen"},
+        config={"configurable": {"thread_id": "t-chat", "app_config": cfg}},
+    )
+    assert out["result"] == "hello from qwen"
+
+
+def test_assistant_unknown_chat_model_reports_instead_of_calling(monkeypatch):
+    from staffd import staff
+    from staffd.graph import build_graph
+
+    cfg = make_cfg()
+    _patch_invoke(monkeypatch, staff.assistant, _scripted(["never reached"]))
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("hi")], "direct_agent": "assistant", "chat_model": "nope"},
+        config={"configurable": {"thread_id": "t-chat-2", "app_config": cfg}},
+    )
+    assert out["result"] == "unknown chat model 'nope'"
+
+
+def test_assistant_style_is_prepended_but_not_persisted(monkeypatch):
+    from langchain_core.messages import SystemMessage
+
+    from staffd import staff
+
+    seen = {}
+
+    def fake_invoke(role, cfg, messages, **kwargs):
+        seen["messages"] = messages
+        return AIMessage(content="hi")
+
+    monkeypatch.setattr(staff.assistant, "invoke_with_resilience", fake_invoke)
+    cfg = make_cfg()
+    cfg.models.chat_models = {"qwen": "supervisor"}
+    out = staff.assistant.assistant_node(
+        {"messages": [HumanMessage("hello")], "chat_model": "qwen", "style": "be brief"},
+        {"configurable": {"app_config": cfg}},
+    )
+    assert isinstance(seen["messages"][0], SystemMessage)
+    assert seen["messages"][0].content == "be brief"
+    assert all(not isinstance(m, SystemMessage) for m in out["messages"])
+
+
 def test_a2a_dispatch_refuses_approval_in_sub_run(monkeypatch, tmp_path):
     from langchain_core.tools import tool
 

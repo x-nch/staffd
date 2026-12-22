@@ -164,6 +164,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/voice/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Voice State
+         * @description The voice loop's published state; stopped when absent or stale.
+         */
+        get: operations["voice_state_voice_state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/voice/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Voice Control
+         * @description Write the mute toggle the voice loop polls (it owns the mic, not us).
+         */
+        post: operations["voice_control_voice_control_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/reload": {
         parameters: {
             query?: never;
@@ -219,11 +259,31 @@ export interface paths {
          * Chat
          * @description One chat turn. Staff backends run through the graph like /run;
          *     ``opencode:<agent>`` runs that opencode agent inline (sync only).
-         *
-         *     ``ephemeral`` runs on a checkpoint-free graph: the turn is answered but
-         *     nothing is persisted, so it can never be resumed or approved later.
          */
         post: operations["chat_chat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Chat Stream
+         * @description Stream one assistant turn as SSE ``token`` events plus ``final``.
+         *
+         *     Only local chat-model backends stream - staff roles run multi-step tool
+         *     loops whose output is not a token stream.
+         */
+        post: operations["chat_stream_chat_stream_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -244,6 +304,46 @@ export interface paths {
         get: operations["thread_messages_threads__thread_id__messages_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/transcribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audio Transcribe
+         * @description Speech to text through llm-stack (whisper on node-b).
+         */
+        post: operations["audio_transcribe_audio_transcribe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audio/synthesize": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Audio Synthesize
+         * @description Text to speech through llm-stack (kokoro on node-b); returns the WAV.
+         */
+        post: operations["audio_synthesize_audio_synthesize_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -384,6 +484,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Body_audio_transcribe_audio_transcribe_post */
+        Body_audio_transcribe_audio_transcribe_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+        };
         /** ChatRequest */
         ChatRequest: {
             /** Thread Id */
@@ -400,11 +508,8 @@ export interface components {
              * @default background
              */
             mode: string;
-            /**
-             * Ephemeral
-             * @default false
-             */
-            ephemeral: boolean;
+            /** Style */
+            style?: string | null;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -444,6 +549,25 @@ export interface components {
              * @default
              */
             origin: string;
+            /** Style */
+            style?: string | null;
+            /**
+             * Stream Tokens
+             * @default false
+             */
+            stream_tokens: boolean;
+        };
+        /** SynthesizeRequest */
+        SynthesizeRequest: {
+            /** Text */
+            text: string;
+            /** Voice */
+            voice?: string | null;
+            /**
+             * Speed
+             * @default 1
+             */
+            speed: number;
         };
         /** ValidationError */
         ValidationError: {
@@ -457,6 +581,11 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** VoiceControlRequest */
+        VoiceControlRequest: {
+            /** Muted */
+            muted: boolean;
         };
     };
     responses: never;
@@ -715,6 +844,76 @@ export interface operations {
             };
         };
     };
+    voice_state_voice_state_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    voice_control_voice_control_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VoiceControlRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     admin_reload_admin_reload_post: {
         parameters: {
             query?: never;
@@ -818,6 +1017,41 @@ export interface operations {
             };
         };
     };
+    chat_stream_chat_stream_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     thread_messages_threads__thread_id__messages_get: {
         parameters: {
             query?: never;
@@ -830,6 +1064,76 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    audio_transcribe_audio_transcribe_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_audio_transcribe_audio_transcribe_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    audio_synthesize_audio_synthesize_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SynthesizeRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

@@ -2,6 +2,7 @@ import { NavLink } from "react-router-dom";
 import {
   LayoutList,
   MessageSquare,
+  Mic,
   Server,
   Settings,
   SquarePen,
@@ -24,6 +25,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { to: "/chat", label: "Chat", icon: MessageSquare },
   { to: "/system", label: "System", icon: Server },
   { to: "/a2a", label: "A2A", icon: Waypoints },
+  { to: "/voice", label: "Voice", icon: Mic },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
 

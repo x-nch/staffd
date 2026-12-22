@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Annotated, TypeVar
 
 import yaml
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     JSONResponse,
@@ -29,7 +29,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from . import metrics, trust
+from . import audio, metrics, trust
 from .a2a.card import agent_card
 from .a2a.client import A2aClient
 from .a2a.rpc import dispatch as dispatch_rpc
@@ -215,6 +215,12 @@ class JobResumeRequest(BaseModel):
 
 class VoiceControlRequest(BaseModel):
     muted: bool
+
+
+class SynthesizeRequest(BaseModel):
+    text: str
+    voice: str | None = None
+    speed: float = 1.0
 
 
 class ChatRequest(BaseModel):
@@ -766,6 +772,36 @@ def create_app(
                 if isinstance(m.content, str)
             ],
         }
+
+    @app.post("/audio/transcribe", dependencies=[Depends(require_token)])
+    async def audio_transcribe(file: UploadFile = File(...)):
+        """Speech to text through llm-stack (whisper on node-b)."""
+        data = await file.read()
+        try:
+            return await audio.transcribe(
+                cfg.audio.base_url,
+                filename=file.filename or "audio.wav",
+                data=data,
+                content_type=file.content_type or "application/octet-stream",
+                timeout=cfg.audio.timeout_s,
+            )
+        except audio.AudioError as exc:
+            raise HTTPException(status_code=502, detail=f"audio backend: {exc}") from exc
+
+    @app.post("/audio/synthesize", dependencies=[Depends(require_token)])
+    async def audio_synthesize(req: SynthesizeRequest):
+        """Text to speech through llm-stack (kokoro on node-b); returns the WAV."""
+        try:
+            wav, media_type = await audio.synthesize(
+                cfg.audio.base_url,
+                text=req.text,
+                voice=req.voice or cfg.audio.default_voice,
+                speed=req.speed,
+                timeout=cfg.audio.timeout_s,
+            )
+        except audio.AudioError as exc:
+            raise HTTPException(status_code=502, detail=f"audio backend: {exc}") from exc
+        return Response(content=wav, media_type=media_type)
 
     @app.post("/run/stream", dependencies=[Depends(require_token)])
     def run_stream(req: RunRequest):

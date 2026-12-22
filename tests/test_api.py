@@ -234,6 +234,50 @@ def test_chat_qwen_backend_uses_assistant_node(monkeypatch, tmp_path):
     assert any(m["role"] == "assistant" and m["content"] == "hi from qwen" for m in msgs)
 
 
+def test_audio_synthesize_returns_wav(monkeypatch, tmp_path):
+    from staffd import audio
+
+    async def fake_synth(base_url, *, text, voice, speed, timeout):
+        assert text == "hello"
+        return b"RIFFwav", "audio/wav"
+
+    monkeypatch.setattr(audio, "synthesize", fake_synth)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    r = TestClient(app).post("/audio/synthesize", json={"text": "hello"})
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("audio/wav")
+    assert r.content == b"RIFFwav"
+
+
+def test_audio_transcribe_returns_text(monkeypatch, tmp_path):
+    from staffd import audio
+
+    async def fake_transcribe(base_url, *, filename, data, content_type, timeout):
+        assert data == b"RIFFdata"
+        return {"text": "hi there", "model": "whisper-large-v3"}
+
+    monkeypatch.setattr(audio, "transcribe", fake_transcribe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    r = TestClient(app).post(
+        "/audio/transcribe", files={"file": ("a.wav", b"RIFFdata", "audio/wav")}
+    )
+    assert r.status_code == 200
+    assert r.json()["text"] == "hi there"
+
+
+def test_audio_backend_failure_is_502(monkeypatch, tmp_path):
+    from staffd import audio
+
+    async def fake_synth(*args, **kwargs):
+        raise audio.AudioError("tts down")
+
+    monkeypatch.setattr(audio, "synthesize", fake_synth)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    r = TestClient(app).post("/audio/synthesize", json={"text": "hello"})
+    assert r.status_code == 502
+    assert "audio backend" in r.json()["detail"]
+
+
 def test_run_interrupts_then_resume_marks_draft_approved(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "staffd.api.build_graph",

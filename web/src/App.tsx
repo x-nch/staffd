@@ -8,6 +8,7 @@ import { ChatPage } from "./pages/chat/ChatPage";
 import { RunPage } from "./pages/RunPage";
 import { SystemPage } from "./pages/SystemPage";
 import { A2aPage } from "./pages/A2aPage";
+import { VoicePage } from "./pages/VoicePage";
 import { SettingsPage } from "./pages/SettingsPage";
 
 export function App() {
@@ -22,6 +23,7 @@ export function App() {
             <Route path="run" element={<RunPage />} />
             <Route path="system" element={<SystemPage />} />
             <Route path="a2a" element={<A2aPage />} />
+            <Route path="voice" element={<VoicePage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>
         </Routes>

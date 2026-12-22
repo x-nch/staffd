@@ -87,6 +87,12 @@ class OpencodeConfig(BaseModel):
     timeout_s: int = 300
 
 
+class AudioConfig(BaseModel):
+    base_url: str = "http://127.0.0.1:8765"   # llm-stack audio (STT/TTS on node-b)
+    timeout_s: float = 120.0
+    default_voice: str = "af_heart"
+
+
 class WorkersConfig(BaseModel):
     max_concurrency: int = 3
     job_timeout_minutes: int = 30
@@ -207,6 +213,7 @@ class AppConfig(BaseModel):
     service: ServiceConfig
     workers: WorkersConfig = Field(default_factory=WorkersConfig)
     opencode: OpencodeConfig = Field(default_factory=OpencodeConfig)
+    audio: AudioConfig = Field(default_factory=AudioConfig)
     a2a: A2aPolicy = Field(default_factory=A2aPolicy)
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
@@ -230,6 +237,7 @@ def load_config(config_dir: Path) -> AppConfig:
     service = ServiceConfig(**staff_raw.get("service", {}))
     workers = WorkersConfig(**staff_raw.get("workers", {}))
     opencode = OpencodeConfig(**(staff_raw.get("opencode") or {}))
+    audio = AudioConfig(**(staff_raw.get("audio") or {}))
     a2a = A2aPolicy(**(staff_raw.get("a2a") or {}))
     schedule_path = config_dir / "schedule.yaml"
     schedules = SchedulesConfig()
@@ -259,5 +267,6 @@ def load_config(config_dir: Path) -> AppConfig:
         mcp=mcp,
         skills=skills,
         opencode=opencode,
+        audio=audio,
         toolsets=toolsets,
     )

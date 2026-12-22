@@ -43,8 +43,14 @@ export type ResumeRequestBody = Schemas["ResumeRequest"];
 
 export type RunMode = "background" | "sync";
 
-/** RunRequest with `mode` narrowed to the two modes staffd implements. */
-export type RunInput = Omit<RunRequestBody, "mode"> & { mode?: RunMode };
+/**
+ * RunRequest with `mode` narrowed to the two modes staffd implements and
+ * boolean-flagged fields optional, so omitting them keeps the server default.
+ */
+export type RunInput = Omit<RunRequestBody, "mode" | "stream_tokens"> & {
+  mode?: RunMode;
+  stream_tokens?: boolean;
+};
 /**
  * ChatRequest with `mode` narrowed to the two modes staffd implements and
  * `ephemeral` optional (schema default false). When ephemeral is true the turn
@@ -182,6 +188,59 @@ export interface ReloadResponse {
   roles: Record<string, number>;
 }
 
+/* --- voice loop --- */
+
+export type VoiceStateName =
+  | "stopped"
+  | "listening"
+  | "thinking"
+  | "speaking"
+  | "muted"
+  | "idle";
+
+/** Per-turn timings in seconds, as published by the voice loop. */
+export interface VoiceTimings {
+  endpoint_s?: number;
+  stt_s?: number;
+  think_s?: number;
+  tts_s?: number;
+  play_s?: number;
+  total_s?: number;
+}
+
+/**
+ * GET /voice/state - the loop's published state. When the loop has been
+ * silent for more than 60s the server returns {"state":"stopped","stale_s":N}
+ * merged over the last published data.
+ */
+export interface VoiceStateResponse {
+  state: VoiceStateName;
+  last_transcript?: string;
+  last_reply?: string;
+  timings?: VoiceTimings;
+  updated_at?: string;
+  stale_s?: number;
+}
+
+/** POST /voice/control */
+export interface VoiceControlResponse {
+  muted: boolean;
+}
+
+export type VoiceControlRequestBody = Schemas["VoiceControlRequest"];
+
+/* --- audio (whisper STT / kokoro TTS via llm-stack) --- */
+
+/** POST /audio/transcribe */
+export interface TranscriptionResponse {
+  text: string;
+  model: string;
+}
+
+export type SynthesizeRequestBody = Schemas["SynthesizeRequest"];
+/** SynthesizeRequest with the server-defaulted `speed` optional. */
+export type SynthesizeInput = Omit<SynthesizeRequestBody, "speed"> & { speed?: number };
+
 export interface AgentCardSkill {
   id: string;
   name: string;
@@ -310,15 +369,27 @@ function detailOf(body: unknown, fallback: string): string {
   return fallback;
 }
 
+function isFormData(value: unknown): value is FormData {
+  return typeof FormData !== "undefined" && value instanceof FormData;
+}
+
 async function requestRaw(path: string, options: RequestOptions = {}): Promise<Response> {
   const headers: Record<string, string> = { Accept: "application/json" };
   const token = options.token ?? getStoredToken();
   if (token !== null) headers["Authorization"] = `Bearer ${token}`;
-  if (options.body !== undefined) headers["Content-Type"] = "application/json";
+  // FormData sets its own multipart Content-Type (with boundary).
+  if (options.body !== undefined && !isFormData(options.body)) {
+    headers["Content-Type"] = "application/json";
+  }
   const res = await fetch(`${API_BASE}${path}`, {
     method: options.method ?? "GET",
     headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body:
+      options.body === undefined
+        ? undefined
+        : isFormData(options.body)
+          ? options.body
+          : JSON.stringify(options.body),
     signal: options.signal,
   });
   if (res.status === 401 && !options.suppressUnauthorized) onUnauthorized();
@@ -358,6 +429,16 @@ async function requestText(path: string, options: RequestOptions = {}): Promise<
     throw new ApiError(res.status, detailOf(body, `${res.status} ${res.statusText}`), body);
   }
   return text;
+}
+
+/** For binary endpoints (synthesized audio). */
+async function requestBlob(path: string, options: RequestOptions = {}): Promise<Blob> {
+  const res = await requestRaw(path, options);
+  if (!res.ok) {
+    const parsed = await parseBody(res);
+    throw new ApiError(res.status, detailOf(parsed, `${res.status} ${res.statusText}`), parsed);
+  }
+  return res.blob();
 }
 
 /* ------------------------------------------------------------------ */
@@ -519,7 +600,40 @@ export const api = {
   /** POST /admin/reload */
   adminReload: (): Promise<ReloadResponse> =>
     request("/admin/reload", { method: "POST" }),
+
+  /** GET /voice/state - the voice loop's published state */
+  voiceState: (signal?: AbortSignal): Promise<VoiceStateResponse> =>
+    request("/voice/state", { signal }),
+
+  /** POST /voice/control - writes the mute toggle the voice loop polls */
+  setVoiceMuted: (muted: boolean): Promise<VoiceControlResponse> =>
+    request("/voice/control", {
+      method: "POST",
+      body: { muted } satisfies VoiceControlRequestBody,
+    }),
+
+  /** POST /audio/transcribe - multipart upload of an audio blob (whisper STT) */
+  transcribeAudio: (blob: Blob): Promise<TranscriptionResponse> => {
+    const form = new FormData();
+    form.append("file", blob, audioFilename(blob));
+    return request("/audio/transcribe", { method: "POST", body: form });
+  },
+
+  /** POST /audio/synthesize - returns the WAV audio as a blob (kokoro TTS) */
+  synthesizeSpeech: (text: string): Promise<Blob> =>
+    requestBlob("/audio/synthesize", {
+      method: "POST",
+      body: { text } satisfies SynthesizeInput,
+    }),
 };
+
+/** A filename hint for the multipart upload, derived from the recorder's mime type. */
+function audioFilename(blob: Blob): string {
+  if (blob.type.includes("ogg")) return "voice.ogg";
+  if (blob.type.includes("mp4")) return "voice.mp4";
+  if (blob.type.includes("wav")) return "voice.wav";
+  return "voice.webm";
+}
 
 /**
  * POST /run/stream - yields the parsed SSE events. Aborts with the given

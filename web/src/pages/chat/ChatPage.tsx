@@ -1,15 +1,20 @@
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent } from "react";
-import { Plus, RotateCw } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useSearchParams } from "react-router-dom";
+import { LoaderCircle, Mic, Plus, RotateCw, Square } from "lucide-react";
 import { api, describeError, isApiError, type JobDetail } from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/Button";
 import { PageHeader } from "../../components/PageHeader";
 import { Segmented, type SegmentedOption } from "../../components/Segmented";
 import { EmptyState } from "../../components/StateViews";
+import { Switch } from "../../components/Switch";
 import { useResource } from "../../lib/hooks";
-import { newThreadId } from "../../lib/ids";
+import { elapsedClock, newThreadId } from "../../lib/ids";
 import { BackendPicker, backendOptions } from "./BackendPicker";
 import { ChatThread } from "./ChatThread";
+import { speakableMessages } from "./conversation";
+import { useSpeech } from "./useSpeech";
+import { useVoiceRecorder } from "./useVoiceRecorder";
 import type { LocalEntry } from "./chatTypes";
 
 type ChatMode = "sync" | "background";
@@ -18,6 +23,8 @@ const MODE_OPTIONS: readonly SegmentedOption<ChatMode>[] = [
   { value: "sync", label: "sync" },
   { value: "background", label: "background (job)" },
 ];
+
+const SPEAK_REPLIES_KEY = "staffd.speakReplies";
 
 /**
  * Agent chat surface. Staff roles can run sync or as a background job; local
@@ -37,7 +44,11 @@ export function ChatPage() {
   const [backendKey, setBackendKey] = useState("staff:supervisor");
   const resolved = options.find((option) => option.key === backendKey) ?? options[0];
 
-  const [threadInput, setThreadInput] = useState(() => newThreadId());
+  const [searchParams] = useSearchParams();
+  const [threadInput, setThreadInput] = useState(() => {
+    const requested = searchParams.get("thread")?.trim() ?? "";
+    return requested !== "" ? requested : newThreadId();
+  });
   const [threadId, setThreadId] = useState(threadInput);
   const [temporary, setTemporary] = useState(false);
   const messages = useResource(
@@ -51,6 +62,20 @@ export function ChatPage() {
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+
+  const [speakReplies, setSpeakReplies] = useState<boolean>(
+    () => localStorage.getItem(SPEAK_REPLIES_KEY) === "true",
+  );
+  const toggleSpeakReplies = (on: boolean): void => {
+    setSpeakReplies(on);
+    localStorage.setItem(SPEAK_REPLIES_KEY, String(on));
+  };
+
+  const { speakingKey, speak, stop: stopSpeaking, error: speechError } = useSpeech();
+
+  const recorder = useVoiceRecorder((text) => {
+    setDraft((prev) => (prev.trim() === "" ? text : `${prev.replace(/\s+$/, "")} ${text}`));
+  });
 
   useEffect(() => {
     setEntries([]);
@@ -74,6 +99,22 @@ export function ChatPage() {
     },
     [appendReply, reloadMessages],
   );
+
+  const speakable = useMemo(
+    () => speakableMessages(temporary ? [] : (messages.data?.messages ?? []), entries),
+    [temporary, messages.data, entries],
+  );
+  const seenSpeakKeys = useRef<Set<string>>(new Set());
+  const spokenContents = useRef<string[]>([]);
+  useEffect(() => {
+    const fresh = speakable.filter((item) => !seenSpeakKeys.current.has(item.key));
+    for (const item of speakable) seenSpeakKeys.current.add(item.key);
+    if (!speakReplies || fresh.length === 0) return;
+    const last = fresh[fresh.length - 1];
+    if (last === undefined || spokenContents.current.includes(last.content)) return;
+    spokenContents.current = [...spokenContents.current.slice(-9), last.content];
+    speak(last.content, last.key);
+  }, [speakable, speakReplies, speak]);
 
   const commitThread = (): void => {
     const next = threadInput.trim();
@@ -225,6 +266,7 @@ export function ChatPage() {
               />
               Temporary
             </label>
+            <Switch checked={speakReplies} onChange={toggleSpeakReplies} label="Speak replies" />
             <span className="toolbar__spacer" />
             <label className="field field--inline">
               <span className="field__label">thread</span>
@@ -268,6 +310,7 @@ export function ChatPage() {
               entries={entries}
               temporary={temporary}
               onJobFinished={handleJobFinished}
+              speech={{ speakingKey, speak, stop: stopSpeaking }}
             />
           </div>
 
@@ -293,6 +336,36 @@ export function ChatPage() {
                 disabled={pending}
               />
               <div className="composer__row">
+                <button
+                  type="button"
+                  className={`mic-btn${recorder.recording ? " mic-btn--recording" : ""}`}
+                  onClick={recorder.toggle}
+                  aria-pressed={recorder.recording}
+                  aria-label={recorder.recording ? "Stop recording" : "Record voice message"}
+                  disabled={pending || recorder.transcribing || !recorder.supported}
+                  title={
+                    recorder.supported
+                      ? undefined
+                      : "Voice input needs MediaRecorder and a secure context"
+                  }
+                >
+                  {recorder.recording ? (
+                    <Square size={10} fill="currentColor" aria-hidden="true" />
+                  ) : (
+                    <Mic size={13} aria-hidden="true" />
+                  )}
+                </button>
+                {recorder.recording && (
+                  <span className="mic-status">
+                    <span className="mic-dot" aria-hidden="true" />
+                    {elapsedClock(recorder.elapsed)}
+                  </span>
+                )}
+                {recorder.transcribing && (
+                  <span className="mic-status mono">
+                    <LoaderCircle size={11} className="spin" aria-hidden="true" /> transcribing...
+                  </span>
+                )}
                 <span className="composer__hint">Enter to send · Shift+Enter for a newline</span>
                 <span className="toolbar__spacer" />
                 {pending && <span className="composer__pending">waiting…</span>}
@@ -300,6 +373,8 @@ export function ChatPage() {
                   Send
                 </Button>
               </div>
+              {recorder.error !== null && <p className="form-error">{recorder.error}</p>}
+              {speechError !== null && <p className="speech-note">{speechError}</p>}
               {sendError !== null && (
                 <p className="form-error" role="alert">
                   {sendError}

@@ -11,6 +11,7 @@ dependencies = [
   "fastapi>=0.140",
   "uvicorn>=0.30",
   "httpx>=0.28",
+  "python-multipart>=0.0.9",
   "pydantic>=2.13",
   "pydantic-settings>=2.14",
   "pyyaml>=6.0",

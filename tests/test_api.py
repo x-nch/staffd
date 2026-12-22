@@ -151,6 +151,26 @@ def test_chat_opencode_backend_is_sync_only_and_allow_listed(monkeypatch, tmp_pa
     assert "not allow-listed" in r.json()["detail"]
 
 
+def test_voice_state_and_control_roundtrip(tmp_path):
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    state_dir = Path(app.state.config.staff["ops"].workspace) / "state"
+
+    assert client.get("/voice/state").json() == {"state": "stopped"}
+
+    r = client.post("/voice/control", json={"muted": True})
+    assert r.json() == {"muted": True}
+    assert json.loads((state_dir / "voice-control.json").read_text()) == {"muted": True}
+
+    state_dir.mkdir(parents=True, exist_ok=True)
+    (state_dir / "voice-state.json").write_text(
+        json.dumps({"state": "listening", "last_transcript": "hi"})
+    )
+    body = client.get("/voice/state").json()
+    assert body["state"] == "listening"
+    assert body["last_transcript"] == "hi"
+
+
 def test_cors_preflight_only_for_configured_origins(monkeypatch, tmp_path):
     app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
     client = TestClient(app)

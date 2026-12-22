@@ -6,7 +6,12 @@ staffd /chat) -> TTS (llm-stack kokoro) -> play (afplay), forever.
 
 Half-duplex by design: capture is stopped while thinking/speaking, and a short
 tail guard discards the speaker's tail after playback. Barge-in needs echo
-cancellation (or headphones) and is deliberately not implemented.
+cancellation (or headphones) and is deliberately not implemented; Enter
+interrupts playback instead.
+
+Controls: --wake gates on a wake phrase (a session window accepts follow-ups),
+and the console can mute the loop through the control file (voice-control.json)
+while the loop publishes its state to voice-state.json.
 
 Usage:
     .venv/bin/python scripts/voice.py               # always-on loop
@@ -17,9 +22,11 @@ Usage:
 import argparse
 import array
 import io
+import json
 import math
 import os
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -37,6 +44,10 @@ SECRETS = Path.home() / ".xnch/config/env/secrets.env"
 SAMPLE_RATE = 16000
 CHUNK_S = 0.05
 CHUNK_BYTES = int(SAMPLE_RATE * CHUNK_S) * 2
+
+STATE_DIR = Path.home() / ".xnch/chief-of-staff/state"
+VOICE_STATE = STATE_DIR / "voice-state.json"
+VOICE_CONTROL = STATE_DIR / "voice-control.json"
 
 # Whisper invents these on silence/noise; never treat them as the operator.
 HALLUCINATIONS = {
@@ -92,6 +103,41 @@ def speakable(text: str) -> str:
     text = re.sub(r"[*_]{1,3}([^*_]+)[*_]{1,3}", r"\1", text)
     text = re.sub(r"\s+", " ", text)
     return text.strip()
+
+
+def write_state(path: Path, **fields) -> None:
+    """Merge fields into the state file the console reads (best effort)."""
+    data: dict = {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    data.update(fields, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2))
+    except OSError:
+        pass
+
+
+def control(path: Path) -> dict:
+    """The loop's control knobs ({"muted": bool}), written by the console."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def wake_match(text: str, wake: str) -> tuple[bool, str]:
+    """Return (matched, text without the wake phrase)."""
+    if not wake:
+        return True, text
+    phrase = " ".join(wake.lower().split())
+    idx = text.lower().find(phrase)
+    if idx < 0:
+        return False, text
+    rest = (text[:idx] + text[idx + len(phrase):]).strip(" ,.?!")
+    return True, rest or text
 
 
 class Capture:
@@ -214,16 +260,25 @@ def synthesize(client: httpx.Client, text: str, voice: str) -> bytes:
     return audio.content
 
 
-def play(wav: bytes) -> float:
+def play(wav: bytes) -> tuple[float, bool]:
+    """Play a wav; Enter on the terminal interrupts. Returns (seconds, interrupted)."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
         f.write(wav)
         path = f.name
     started = time.monotonic()
+    interrupted = False
+    proc = subprocess.Popen(["afplay", path])
     try:
-        subprocess.run(["afplay", path], check=False)
+        while proc.poll() is None:
+            if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0.1)[0]:
+                sys.stdin.readline()
+                proc.terminate()
+                interrupted = True
+                break
     finally:
+        proc.wait()
         os.unlink(path)
-    return time.monotonic() - started
+    return time.monotonic() - started, interrupted
 
 
 def main() -> None:
@@ -248,14 +303,25 @@ def main() -> None:
     p.add_argument("--tail-guard", type=float, default=0.3, help="audio discarded after playback")
     p.add_argument("--max-utterance", type=float, default=30.0)
     p.add_argument("--once", action="store_true", help="one utterance, then exit")
+    p.add_argument("--wake", default="", help='wake phrase, e.g. "hey staffd" (default: always listening)')
+    p.add_argument("--session-window", type=float, default=15.0,
+                   help="seconds after a reply that accept follow-ups without the wake phrase")
+    p.add_argument("--state-file", type=Path, default=VOICE_STATE)
+    p.add_argument("--control-file", type=Path, default=VOICE_CONTROL)
     args = p.parse_args()
 
     token = read_token()
     cap = Capture(args.device)
     print(f"voice loop ready - thread {args.thread}, agent {args.agent} (ctrl-c to stop)", flush=True)
+    session_until = 0.0
     with httpx.Client() as client:
         while True:
+            if control(args.control_file).get("muted"):
+                write_state(args.state_file, state="muted")
+                time.sleep(0.5)
+                continue
             t0 = time.monotonic()
+            write_state(args.state_file, state="listening")
             captured = record_utterance(cap, args)
             endpoint = time.monotonic() - t0
             if captured is None:
@@ -273,7 +339,15 @@ def main() -> None:
                 if args.once:
                     return
                 continue
+            matched, command = wake_match(text, args.wake)
+            if not matched and time.monotonic() >= session_until:
+                print(f"[wake] ignored {text!r}", flush=True)
+                if args.once:
+                    return
+                continue
+            text = command if matched else text
             print(f"you: {text}", flush=True)
+            write_state(args.state_file, state="thinking", last_transcript=text)
 
             t = time.monotonic()
             reply = think(client, token, args.thread, text, args.agent, args.style)
@@ -282,16 +356,28 @@ def main() -> None:
                 print("[qwen] (empty reply)", flush=True)
                 continue
             print(f"{args.agent}: {reply}", flush=True)
+            session_until = time.monotonic() + args.session_window
+            write_state(args.state_file, state="speaking", last_reply=reply)
 
             t = time.monotonic()
             audio = synthesize(client, speakable(reply), args.voice)
             tts = time.monotonic() - t
-            played = play(audio)
+            played, interrupted = play(audio)
             total = time.monotonic() - t0
             print(
                 f"[timing] endpoint {endpoint:.2f}s speech {speech_s:.1f}s stt {stt:.2f}s "
-                f"think {llm:.2f}s tts {tts:.2f}s play {played:.2f}s total {total:.2f}s",
+                f"think {llm:.2f}s tts {tts:.2f}s play {played:.2f}s"
+                f"{' (interrupted)' if interrupted else ''} total {total:.2f}s",
                 flush=True,
+            )
+            write_state(
+                args.state_file,
+                state="idle",
+                timings={
+                    "endpoint_s": round(endpoint, 2), "stt_s": round(stt, 2),
+                    "think_s": round(llm, 2), "tts_s": round(tts, 2),
+                    "play_s": round(played, 2), "total_s": round(total, 2),
+                },
             )
             if args.once:
                 return

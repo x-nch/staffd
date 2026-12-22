@@ -212,6 +212,10 @@ class JobResumeRequest(BaseModel):
     decision: str
 
 
+class VoiceControlRequest(BaseModel):
+    muted: bool
+
+
 class ChatRequest(BaseModel):
     thread_id: str
     message: str
@@ -582,6 +586,28 @@ def create_app(
             "opencode": list(cfg.opencode.agents),
             "chat_models": sorted(cfg.models.chat_models),
         }
+
+    voice_state_path = cfg.staff["ops"].workspace / "state/voice-state.json"
+    voice_control_path = cfg.staff["ops"].workspace / "state/voice-control.json"
+
+    @app.get("/voice/state", dependencies=[Depends(require_token)])
+    def voice_state() -> dict:
+        """The voice loop's published state; stopped when absent or stale."""
+        try:
+            data = json.loads(voice_state_path.read_text())
+        except (OSError, ValueError):
+            return {"state": "stopped"}
+        age = time.time() - voice_state_path.stat().st_mtime
+        if age > 60:
+            return {**data, "state": "stopped", "stale_s": round(age)}
+        return data
+
+    @app.post("/voice/control", dependencies=[Depends(require_token)])
+    def voice_control(req: VoiceControlRequest) -> dict:
+        """Write the mute toggle the voice loop polls (it owns the mic, not us)."""
+        voice_control_path.parent.mkdir(parents=True, exist_ok=True)
+        voice_control_path.write_text(json.dumps({"muted": req.muted}))
+        return {"muted": req.muted}
 
     @app.post("/admin/reload", dependencies=[Depends(require_token)])
     def admin_reload() -> dict:

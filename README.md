@@ -45,6 +45,26 @@ endpoint is llm-stack at `http://127.0.0.1:8765`. node-b's llama-server (`:8080`
 is not tunneled to the Mac, so do not add it as a live endpoint - leave it
 commented out in `models.yaml` until a tunnel exists.
 
+## Agentic mode
+
+Agentic work runs as one supervisor plus two agent slots, sized to llm-stack's
+three concurrent generations:
+
+| Slot | Model | Context | Count | KV cache |
+|---|---|---|---|---|
+| Supervisor | `qwen3-14b` | 64k | 1 | |
+| Agent slots (`ops`, `executor`) | `ornith` | 32k each | 2 | |
+| **Total** | | | 3 | ~3.6 GB (~1.8 GB headroom) |
+
+`config/models.yaml` routes `ops` and `executor` to `ornith` (context_limit
+32768) and keeps the supervisor on `qwen3-14b` (65536).
+
+The node-b llm-stack configuration this assumes is planned but **not applied
+yet**: ornith with `parallel: 2` over a 64k total context (32k per slot), and
+`max_concurrent_gen: 3` so the supervisor and both agent slots can generate at
+once. Applying it (`stack1.yaml` and `constraints.yaml`) restarts llm-stack and
+is a separate step that needs explicit approval.
+
 ## Fleet execution
 
 The `ops` and `executor` staff can run allow-listed commands on the xnch nodes

@@ -18,11 +18,11 @@ roles:
     requires: {min_context: 8192}
   ops:
     provider: llm-stack
-    model: qwen3-14b
+    model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   researcher:
     provider: llm-stack
@@ -42,11 +42,11 @@ roles:
     requires: {min_context: 8192}
   executor:
     provider: llm-stack
-    model: qwen3-14b
+    model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
     fallback: null
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   reviewer:
     provider: llm-stack

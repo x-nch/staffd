@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -209,6 +210,96 @@ def test_sync_mode_preserves_old_contract(monkeypatch, tmp_path):
     r = client.post("/run", json={"thread_id": "s-1", "message": "check", "mode": "sync"})
     assert r.status_code == 200
     assert r.json() == {"thread_id": "s-1", "result": "ok"}
+
+
+class _StreamGraph:
+    """Scripted graph double for /run/stream: replays raw astream_events events."""
+
+    def __init__(self, events: list[dict]):
+        self.events = events
+
+    async def astream_events(self, input, config=None, version="v2"):
+        for event in self.events:
+            yield event
+
+
+class _BoomGraph:
+    """Graph double whose stream raises part-way, after one node start."""
+
+    async def astream_events(self, input, config=None, version="v2"):
+        yield {
+            "event": "on_chain_start",
+            "name": "supervisor",
+            "parent_ids": ["root"],
+            "metadata": {"langgraph_node": "supervisor"},
+            "data": {},
+        }
+        raise RuntimeError("model exploded")
+
+
+def _sse_events(body: str) -> list[dict]:
+    return [
+        json.loads(line[len("data: "):])
+        for line in body.splitlines()
+        if line.startswith("data: ")
+    ]
+
+
+def test_run_stream_emits_agent_tool_and_final_events(monkeypatch, tmp_path):
+    events = [
+        {"event": "on_chain_start", "name": "supervisor", "parent_ids": ["root"],
+         "metadata": {"langgraph_node": "supervisor"}, "data": {}},
+        {"event": "on_tool_start", "name": "fleet_status", "parent_ids": ["x"],
+         "metadata": {"langgraph_node": "supervisor"},
+         "data": {"input": {"host": "mac"}}},
+        {"event": "on_tool_end", "name": "fleet_status", "parent_ids": ["x"],
+         "metadata": {"langgraph_node": "supervisor"},
+         "data": {"output": "SECRET TOOL OUTPUT"}},
+        {"event": "on_chain_end", "name": "supervisor", "parent_ids": ["root"],
+         "metadata": {"langgraph_node": "supervisor"}, "data": {"output": {}}},
+        {"event": "on_chain_start", "name": "ops", "parent_ids": ["root"],
+         "metadata": {"langgraph_node": "ops"}, "data": {}},
+        {"event": "on_chain_end", "name": "ops", "parent_ids": ["root"],
+         "metadata": {"langgraph_node": "ops"}, "data": {"output": {}}},
+        {"event": "on_chain_end", "name": "LangGraph", "parent_ids": [],
+         "metadata": {}, "data": {"output": {"result": "all services up"}}},
+    ]
+    monkeypatch.setattr(
+        "staffd.api.build_graph", lambda cfg, checkpointer: _StreamGraph(events)
+    )
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/run/stream", json={"thread_id": "st-1", "message": "check"})
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    parsed = _sse_events(r.text)
+    assert {"event": "agent_started", "agent": "supervisor"} in parsed
+    assert {"event": "agent_started", "agent": "ops"} in parsed
+    assert {"event": "agent_finished", "agent": "ops"} in parsed
+    assert {"event": "tool_called", "tool": "fleet_status"} in parsed
+    assert parsed[-1] == {
+        "event": "final", "result": "all services up", "thread_id": "st-1"
+    }
+    # tool output (and tool input) never leaves the process
+    assert "SECRET TOOL OUTPUT" not in r.text
+    assert "host" not in r.text
+
+
+def test_run_stream_reports_error_event(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "staffd.api.build_graph", lambda cfg, checkpointer: _BoomGraph()
+    )
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/run/stream", json={"thread_id": "st-err", "message": "check"})
+
+    assert r.status_code == 200
+    parsed = _sse_events(r.text)
+    assert parsed[-1] == {"event": "error", "detail": "model exploded"}
+    assert all(e["event"] != "final" for e in parsed)
 
 
 def test_cancel_unknown_job_returns_false(tmp_path):

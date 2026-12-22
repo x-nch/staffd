@@ -1,5 +1,6 @@
 import contextlib
 import hmac
+import json
 import logging
 import os
 import threading
@@ -12,7 +13,12 @@ from typing import Annotated
 
 import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+    StreamingResponse,
+)
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -92,6 +98,11 @@ class ResumeRequest(BaseModel):
 
 class JobResumeRequest(BaseModel):
     decision: str
+
+
+def _sse(event: str, payload: dict) -> str:
+    """Format one server-sent event: ``data: {"event": "<name>", ...}\\n\\n``."""
+    return f"data: {json.dumps({'event': event, **payload})}\n\n"
 
 
 def create_app(
@@ -367,19 +378,64 @@ def create_app(
             },
         }
 
-    @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
-    def run(req: RunRequest):
-        logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
+    def _entry_state(req: RunRequest) -> dict:
         entry_state: dict = {"messages": [HumanMessage(req.message)]}
         if req.agent and req.agent != "supervisor" and req.agent in cfg.staff:
             entry_state["direct_agent"] = req.agent
+        return entry_state
+
+    @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
+    def run(req: RunRequest):
+        logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
         if req.mode == "sync":
-            out = graph.invoke(entry_state, config=_cfg(req.thread_id))
+            out = graph.invoke(_entry_state(req), config=_cfg(req.thread_id))
             response = _shape(req.thread_id, out)
             return JSONResponse(status_code=200, content=response)
         job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)
         pool.submit(job)
         return {"job_id": job.id, "thread_id": req.thread_id, "status": job.status.value}
+
+    @app.post("/run/stream", dependencies=[Depends(require_token)])
+    async def run_stream(req: RunRequest):
+        """Stream a run as server-sent events; no background job is created.
+
+        Events are deliberately small: node starts/ends become
+        ``agent_started``/``agent_finished``, tool starts become
+        ``tool_called`` with only the tool name (never input or output), and
+        the root output becomes ``final``. A failure is reported as an
+        ``error`` event because the response has already started streaming.
+        """
+        logger.info("run/stream thread_id=%s", req.thread_id)
+
+        async def _events():
+            out: dict = {}
+            try:
+                async for event in graph.astream_events(
+                    _entry_state(req), config=_cfg(req.thread_id), version="v2"
+                ):
+                    kind = event.get("event")
+                    name = event.get("name") or ""
+                    node = (event.get("metadata") or {}).get("langgraph_node")
+                    if kind in ("on_chain_start", "on_chain_end") and node == name:
+                        label = (
+                            "agent_started"
+                            if kind == "on_chain_start"
+                            else "agent_finished"
+                        )
+                        yield _sse(label, {"agent": name})
+                    elif kind == "on_tool_start":
+                        yield _sse("tool_called", {"tool": name})
+                    elif kind == "on_chain_end" and not event.get("parent_ids"):
+                        out = event.get("data", {}).get("output") or {}
+            except Exception as exc:  # noqa: BLE001 - the stream reports, never dies
+                logger.exception("run/stream thread_id=%s failed", req.thread_id)
+                yield _sse("error", {"detail": str(exc)})
+                return
+            yield _sse(
+                "final", {"result": final_result(out), "thread_id": req.thread_id}
+            )
+
+        return StreamingResponse(_events(), media_type="text/event-stream")
 
     @app.get("/jobs", dependencies=[Depends(require_token)])
     def list_jobs(status: str | None = None, undelivered: bool = False):

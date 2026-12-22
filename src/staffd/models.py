@@ -1,12 +1,14 @@
+import json
 import logging
 import os
 import time
+from collections.abc import Iterator
 from typing import Any
 
 import httpx
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
+from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage
+from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict
 
@@ -90,6 +92,45 @@ class LlmStackChatModel(BaseChatModel):
         text = data.get("text") or data.get("content") or ""
         return ChatResult(generations=[ChatGeneration(message=AIMessage(content=text))])
 
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        """Stream token deltas from llm-stack (OpenAI-style SSE passthrough)."""
+        payload = {
+            "model": self.model_name,
+            "messages": _normalize(messages),
+            "max_tokens": self.max_tokens,
+            "stream": True,
+        }
+        if stop:
+            payload["stop"] = stop
+        with httpx.Client(timeout=self.timeout) as client:
+            with client.stream(
+                "POST", f"{self.base_url.rstrip('/')}/chat", json=payload
+            ) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(data)["choices"][0].get("delta") or {}
+                    except (ValueError, KeyError, IndexError):
+                        continue
+                    text = delta.get("content") or ""
+                    if not text:
+                        continue
+                    chunk = ChatGenerationChunk(message=AIMessageChunk(content=text))
+                    if run_manager:
+                        run_manager.on_llm_new_token(text, chunk=chunk)
+                    yield chunk
+
 
 def build_model_for_spec(
     spec: ModelSpec, env: dict[str, str], *, role: str | None = None
@@ -115,6 +156,14 @@ def build_chat_model(
     if spec.api_key_env and not env.get(spec.api_key_env) and fallbacks:
         return build_chat_model(fallbacks[0], cfg, env=env)
     return build_model_for_spec(spec, env, role=role)
+
+
+def stream_with_resilience(
+    role: str, cfg: ModelsConfig, messages: list[BaseMessage]
+) -> Iterator[AIMessageChunk]:
+    """Stream one model call. No retry: partial output cannot be replayed."""
+    model = build_chat_model(role, cfg)
+    yield from model.stream(messages)
 
 
 def _invoke_with_retry(

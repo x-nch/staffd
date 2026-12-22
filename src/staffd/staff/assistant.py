@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
 from ..config import AppConfig
-from ..models import invoke_with_resilience
+from ..models import invoke_with_resilience, stream_with_resilience
 from ..state import StaffState
 
 
@@ -27,6 +27,12 @@ def assistant_node(state: StaffState, config: RunnableConfig) -> dict:
     style = state.get("style")
     if style:
         messages = [SystemMessage(style), *messages]
-    reply = invoke_with_resilience(role, cfg.models, messages)
+    if state.get("stream_tokens"):
+        combined = None
+        for chunk in stream_with_resilience(role, cfg.models, messages):
+            combined = chunk if combined is None else combined + chunk
+        reply = combined or AIMessage(content="")
+    else:
+        reply = invoke_with_resilience(role, cfg.models, messages)
     text = reply.content if isinstance(reply.content, str) else str(reply.content)
     return {"result": text, "messages": [reply]}

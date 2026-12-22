@@ -201,6 +201,7 @@ class RunRequest(BaseModel):
     agent: str = "supervisor"
     origin: str = ""
     style: str | None = None   # ephemeral model instruction; never persisted
+    stream_tokens: bool = False   # assistant streams tokens (graph messages mode)
 
 
 class ResumeRequest(BaseModel):
@@ -638,6 +639,8 @@ def create_app(
         entry_state: dict = {"messages": [HumanMessage(req.message)]}
         if req.style:
             entry_state["style"] = req.style
+        if req.stream_tokens:
+            entry_state["stream_tokens"] = True
         if req.agent and req.agent != "supervisor":
             if req.agent in cfg.staff:
                 entry_state["direct_agent"] = req.agent
@@ -685,6 +688,70 @@ def create_app(
             style=req.style,
         )
         return run(run_req)
+
+    @app.post("/chat/stream", dependencies=[Depends(require_token)])
+    def chat_stream(req: ChatRequest):
+        """Stream one assistant turn as SSE ``token`` events plus ``final``.
+
+        Only local chat-model backends stream - staff roles run multi-step tool
+        loops whose output is not a token stream.
+        """
+        if req.agent not in cfg.models.chat_models:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "streaming chat is only for local chat models"},
+            )
+        events: queue.Queue = queue.Queue()
+
+        def _run() -> None:
+            out: dict = {}
+            try:
+                run_req = RunRequest(
+                    thread_id=req.thread_id,
+                    message=req.message,
+                    agent=req.agent,
+                    style=req.style,
+                    stream_tokens=True,
+                )
+                for mode, chunk in graph.stream(
+                    _entry_state(run_req),
+                    config=_cfg(req.thread_id),
+                    stream_mode=["messages", "values"],
+                ):
+                    if mode == "values":
+                        out = chunk
+                        continue
+                    message, metadata = chunk
+                    if (
+                        (metadata or {}).get("langgraph_node") == "assistant"
+                        and isinstance(message.content, str)
+                        and message.content
+                    ):
+                        events.put(_sse("token", {"text": message.content}))
+            except Exception as exc:  # noqa: BLE001 - the stream reports, never dies
+                logger.exception("chat/stream thread_id=%s failed", req.thread_id)
+                events.put(("error", str(exc)))
+                return
+            events.put(("final", out))
+
+        threading.Thread(target=_run, daemon=True).start()
+
+        def _events() -> Iterator[str]:
+            while True:
+                item = events.get()
+                if isinstance(item, tuple):
+                    kind, payload = item
+                    if kind == "error":
+                        yield _sse("error", {"detail": payload})
+                    else:
+                        yield _sse(
+                            "final",
+                            {"result": final_result(payload), "thread_id": req.thread_id},
+                        )
+                    return
+                yield item
+
+        return StreamingResponse(_events(), media_type="text/event-stream")
 
     @app.get("/threads/{thread_id}/messages", dependencies=[Depends(require_token)])
     def thread_messages(thread_id: str):

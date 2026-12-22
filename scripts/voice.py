@@ -25,11 +25,13 @@ import io
 import json
 import math
 import os
+import queue
 import re
 import select
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import wave
 from collections import deque
@@ -260,6 +262,87 @@ def synthesize(client: httpx.Client, text: str, voice: str) -> bytes:
     return audio.content
 
 
+SENTENCE_END = re.compile(r"[.!?](?:\s|$)")
+
+
+def stream_reply(
+    client: httpx.Client, token: str, thread: str, text: str, agent: str, style: str
+):
+    """Yield reply text pieces from staffd /chat/stream (SSE token events)."""
+    with client.stream(
+        "POST",
+        f"{STAFFD_URL}/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "thread_id": thread,
+            "message": text,
+            "agent": agent,
+            "style": style,
+        },
+        timeout=180,
+    ) as r:
+        if r.status_code != 200:
+            r.read()
+            raise RuntimeError(f"chat/stream {r.status_code}")
+        for line in r.iter_lines():
+            if not line.startswith("data: "):
+                continue
+            event = json.loads(line[len("data: "):])
+            if event.get("event") == "token":
+                yield event.get("text", "")
+            elif event.get("event") == "error":
+                raise RuntimeError(event.get("detail") or "stream error")
+            elif event.get("event") == "final":
+                return
+
+
+def sentences(pieces):
+    """Group text pieces into sentences as they arrive."""
+    buf = ""
+    for piece in pieces:
+        buf += piece
+        while True:
+            m = SENTENCE_END.search(buf)
+            if not m:
+                break
+            sentence, buf = buf[: m.end()], buf[m.end():]
+            if sentence.strip():
+                yield sentence.strip()
+    if buf.strip():
+        yield buf.strip()
+
+
+def speak_stream(
+    client: httpx.Client, chunks, voice: str
+) -> tuple[float | None, float]:
+    """Synthesize sentences while earlier ones play.
+
+    Returns (seconds to first audio, total seconds played).
+    """
+    wavs: queue.Queue = queue.Queue()
+    started: list[float] = []
+    played: list[float] = []
+
+    def player() -> None:
+        while True:
+            wav = wavs.get()
+            if wav is None:
+                return
+            if not started:
+                started.append(time.monotonic())
+            seconds, _ = play(wav)
+            played.append(seconds)
+
+    thread = threading.Thread(target=player, daemon=True)
+    thread.start()
+    t0 = time.monotonic()
+    for sentence in chunks:
+        wavs.put(synthesize(client, speakable(sentence), voice))
+    wavs.put(None)
+    thread.join()
+    return (started[0] - t0 if started else None), sum(played)
+
+
 def play(wav: bytes) -> tuple[float, bool]:
     """Play a wav; Enter on the terminal interrupts. Returns (seconds, interrupted)."""
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
@@ -303,6 +386,8 @@ def main() -> None:
     p.add_argument("--tail-guard", type=float, default=0.3, help="audio discarded after playback")
     p.add_argument("--max-utterance", type=float, default=30.0)
     p.add_argument("--once", action="store_true", help="one utterance, then exit")
+    p.add_argument("--no-stream", dest="stream", action="store_false",
+                   help="wait for the whole reply instead of sentence-streamed TTS")
     p.add_argument("--wake", default="", help='wake phrase, e.g. "hey staffd" (default: always listening)')
     p.add_argument("--session-window", type=float, default=15.0,
                    help="seconds after a reply that accept follow-ups without the wake phrase")
@@ -350,23 +435,46 @@ def main() -> None:
             write_state(args.state_file, state="thinking", last_transcript=text)
 
             t = time.monotonic()
-            reply = think(client, token, args.thread, text, args.agent, args.style)
-            llm = time.monotonic() - t
+            interrupted = False
+            first_audio = None
+            if args.stream:
+                pieces: list[str] = []
+
+                def tee():
+                    for piece in stream_reply(
+                        client, token, args.thread, text, args.agent, args.style
+                    ):
+                        pieces.append(piece)
+                        yield piece
+
+                try:
+                    first_audio, played = speak_stream(client, sentences(tee()), args.voice)
+                except Exception as exc:  # noqa: BLE001 - report, keep listening
+                    print(f"[stream] failed: {exc}", flush=True)
+                    continue
+                reply = "".join(pieces).strip()
+                llm = (first_audio or 0.0)
+                tts = 0.0
+            else:
+                reply = think(client, token, args.thread, text, args.agent, args.style)
+                llm = time.monotonic() - t
+                if not reply:
+                    print("[qwen] (empty reply)", flush=True)
+                    continue
+                t = time.monotonic()
+                audio = synthesize(client, speakable(reply), args.voice)
+                tts = time.monotonic() - t
+                played, interrupted = play(audio)
             if not reply:
                 print("[qwen] (empty reply)", flush=True)
                 continue
             print(f"{args.agent}: {reply}", flush=True)
             session_until = time.monotonic() + args.session_window
             write_state(args.state_file, state="speaking", last_reply=reply)
-
-            t = time.monotonic()
-            audio = synthesize(client, speakable(reply), args.voice)
-            tts = time.monotonic() - t
-            played, interrupted = play(audio)
             total = time.monotonic() - t0
             print(
                 f"[timing] endpoint {endpoint:.2f}s speech {speech_s:.1f}s stt {stt:.2f}s "
-                f"think {llm:.2f}s tts {tts:.2f}s play {played:.2f}s"
+                f"first_audio {llm:.2f}s tts {tts:.2f}s play {played:.2f}s"
                 f"{' (interrupted)' if interrupted else ''} total {total:.2f}s",
                 flush=True,
             )

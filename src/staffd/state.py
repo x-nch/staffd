@@ -14,6 +14,7 @@ class StaffState(TypedDict, total=False):
     direct_agent: str
     chat_model: str
     style: str | None
+    stream_tokens: bool
 
 
 def final_result(out: dict) -> str:

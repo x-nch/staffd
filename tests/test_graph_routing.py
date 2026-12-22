@@ -388,6 +388,25 @@ def test_assistant_style_is_prepended_but_not_persisted(monkeypatch):
     assert all(not isinstance(m, SystemMessage) for m in out["messages"])
 
 
+def test_assistant_streams_when_asked(monkeypatch):
+    from langchain_core.messages import AIMessageChunk
+
+    from staffd import staff
+
+    def fake_stream(role, cfg, messages):
+        yield AIMessageChunk(content="he")
+        yield AIMessageChunk(content="llo")
+
+    monkeypatch.setattr(staff.assistant, "stream_with_resilience", fake_stream)
+    cfg = make_cfg()
+    cfg.models.chat_models = {"qwen": "supervisor"}
+    out = staff.assistant.assistant_node(
+        {"messages": [HumanMessage("hi")], "chat_model": "qwen", "stream_tokens": True},
+        {"configurable": {"app_config": cfg}},
+    )
+    assert out["result"] == "hello"
+
+
 def test_a2a_dispatch_refuses_approval_in_sub_run(monkeypatch, tmp_path):
     from langchain_core.tools import tool
 

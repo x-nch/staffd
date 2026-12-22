@@ -151,6 +151,37 @@ def test_chat_opencode_backend_is_sync_only_and_allow_listed(monkeypatch, tmp_pa
     assert "not allow-listed" in r.json()["detail"]
 
 
+def test_chat_stream_emits_token_events(monkeypatch, tmp_path):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+
+    import staffd.models as models
+
+    fake = GenericFakeChatModel(messages=iter([AIMessage(content="hello streaming world")]))
+    monkeypatch.setattr(models, "build_chat_model", lambda *a, **k: fake)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat/stream", json={"thread_id": "cs-1", "message": "hi", "agent": "qwen"})
+
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/event-stream")
+    parsed = _sse_events(r.text)
+    text = "".join(e["text"] for e in parsed if e["event"] == "token")
+    assert text == "hello streaming world"
+    assert parsed[-1] == {
+        "event": "final", "result": "hello streaming world", "thread_id": "cs-1",
+    }
+
+
+def test_chat_stream_rejects_staff_backends(tmp_path):
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    r = client.post("/chat/stream", json={"thread_id": "cs-2", "message": "hi", "agent": "ops"})
+    assert r.status_code == 400
+    assert "local chat models" in r.json()["detail"]
+
+
 def test_voice_state_and_control_roundtrip(tmp_path):
     app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
     client = TestClient(app)

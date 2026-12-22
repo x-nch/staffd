@@ -7,6 +7,7 @@ from langchain_core.tools import tool
 
 from ..config import FleetHost, FleetTarget, PermissionSet, PermissionsConfig
 from ..permissions import PermissionDenied, forbidden_token
+from ..trust import ensure_local_action
 
 
 class FleetDenied(Exception):
@@ -67,6 +68,7 @@ def fleet_exec(
     max_output: int = 8000,
     policy: PermissionSet | None = None,
 ) -> str:
+    ensure_local_action("fleet")
     target = _fleet
     if target is None:
         raise FleetDenied("fleet hosts not configured")

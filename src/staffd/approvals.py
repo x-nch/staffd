@@ -1,4 +1,6 @@
 import json
+import secrets
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 
@@ -6,8 +8,17 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
+from . import trust
 from .state import StaffState
 from .tools.workspace import sanitize_slug
+
+SUBAGENT_APPROVAL_REFUSED = (
+    "approval not available inside a dispatched sub-run; do the action in a top-level task"
+)
+
+# Runs one approved call: (tool_name, arguments) -> output text. Built by the
+# API layer; the MCP registry is only the fallback provider.
+ApprovedExecutor = Callable[[str, dict], str]
 
 
 def write_pending_draft(
@@ -39,7 +50,10 @@ def pending_from_tool_loop(out: dict) -> dict | None:
         return None
     tool = approval["tool"]
     return {
-        "slug": f"mcp-{tool.replace('__', '-')}-{datetime.now():%Y%m%d-%H%M%S}",
+        "slug": (
+            f"mcp-{tool.replace('__', '-')}-{datetime.now():%Y%m%d-%H%M%S}"
+            f"-{secrets.token_hex(3)}"
+        ),
         "action": f"MCP tool {tool}",
         "target": tool.split("__")[0],
         "body": json.dumps(approval["arguments"], indent=2, sort_keys=True),
@@ -61,12 +75,18 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
             workspace, pending["slug"], pending["action"], pending["target"], pending["body"]
         )
     decision = interrupt({"draft": str(path), "action": pending["action"]})
+    # A cancelled job's parked approval must never run: the resume paths install
+    # a cancellation check, and this is the last point before any side effect.
+    trust.ensure_active()
     if str(decision).strip().lower() in {"yes", "y", "approve"}:
         mark_draft(path, f"approved {datetime.now():%Y-%m-%d %H:%M}")
         tool = pending.get("tool")
         if not tool:
             return {"pending_approval": None, "result": f"approved: {pending['action']}"}
         registry = config["configurable"].get("mcp_registry")
+        executor: ApprovedExecutor | None = config["configurable"].get("approved_actions")
+        if executor is None and registry is not None:
+            executor = registry.execute_approved
         receipt = workspace / "state" / "approvals" / f"{sanitize_slug(pending['slug'])}.executed"
         if receipt.exists():
             # A previous resume executed this call before crashing: never run it twice.
@@ -74,7 +94,7 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
                 "pending_approval": None,
                 "result": f"approved (already executed): {pending['action']}",
             }
-        if registry is None:
+        if executor is None:
             return {
                 "pending_approval": None,
                 "result": f"approved but not executed (no registry): {pending['action']}",
@@ -84,7 +104,7 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
             f"{tool} {json.dumps(pending.get('arguments') or {}, sort_keys=True)}"
         )
         try:
-            output = registry.execute_approved(tool, pending.get("arguments") or {})
+            output = executor(tool, pending.get("arguments") or {})
         except Exception as exc:  # noqa: BLE001 - report, never crash the graph
             return {
                 "pending_approval": None,
@@ -93,7 +113,9 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
             }
         return {
             "pending_approval": None,
-            "result": f"approved: {pending['action']}",
+            # Surface the executed tool's answer (e.g. a peer agent's reply)
+            # in the job result, not only in the graph messages.
+            "result": f"approved: {pending['action']}\n\n{output}",
             "messages": [AIMessage(f"Tool result ({tool}): {output}")],
         }
     mark_draft(path, "rejected")

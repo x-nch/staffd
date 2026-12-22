@@ -9,7 +9,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage
 
-from . import metrics
+from . import metrics, trust
 from .jobs import Job, JobStatus, JobStore
 from .state import final_result
 
@@ -59,8 +59,21 @@ class WorkerPool:
 
     def cancel(self, job_id: str) -> bool:
         job = self.store.get(job_id)
-        if job is None or job.status not in {JobStatus.queued, JobStatus.running}:
+        if job is None or job.status not in {
+            JobStatus.queued, JobStatus.running, JobStatus.awaiting_approval,
+        }:
             return False
+        if job.status is JobStatus.awaiting_approval:
+            # No worker is attached to a parked job, so there is no in-memory
+            # marker to set: the status transition alone makes the approval
+            # unresumable (the resume endpoint refuses non-awaiting jobs).
+            try:
+                self.store.set_status(job_id, JobStatus.cancelled)
+            except ValueError:
+                # A concurrent resume moved the job on; it is no longer parked.
+                logger.info("job %s left awaiting_approval concurrently; not cancelled", job_id)
+                return False
+            return True
         with self._lock:
             self._cancelled.add(job_id)
         if job.status is JobStatus.queued:
@@ -173,6 +186,13 @@ class WorkerPool:
             try:
                 outcome = self._invoke(job)
                 break
+            except trust.JobCancelled:
+                logger.info("job %s cancelled during execution", job.id)
+                with self._lock:
+                    self._cancelled.discard(job.id)
+                if self._safe_status(job.id, JobStatus.cancelled):
+                    metrics.JOB_RESULTS.inc(status=JobStatus.cancelled.value)
+                return
             except Exception as exc:  # noqa: BLE001 - retry, then record the failure
                 if attempt >= self.max_retries:
                     logger.exception("job %s failed", job.id)
@@ -201,13 +221,24 @@ class WorkerPool:
         if recorded:
             metrics.JOB_RESULTS.inc(status=JobStatus.failed.value)
 
-    def _is_cancelled(self, job_id: str) -> bool:
+    def _is_cancelled_now(self, job_id: str) -> bool:
+        """Read-only cancellation check for in-flight work.
+
+        Unlike ``_is_cancelled`` this never consumes the in-memory marker, so
+        it is safe to call repeatedly from inside a running job.
+        """
         with self._lock:
             if job_id in self._cancelled:
-                self._cancelled.discard(job_id)
                 return True
         job = self.store.get(job_id)
         return job is not None and job.status is JobStatus.cancelled
+
+    def _is_cancelled(self, job_id: str) -> bool:
+        if not self._is_cancelled_now(job_id):
+            return False
+        with self._lock:
+            self._cancelled.discard(job_id)
+        return True
 
     def _invoke(self, job: Job) -> dict:
         """Run the graph once; a failed invocation raises so it can be retried."""
@@ -217,7 +248,14 @@ class WorkerPool:
         if job.agent and job.agent != "supervisor" and job.agent in staff:
             # A job addressed to one staff role runs it directly - no routing luck.
             state["direct_agent"] = job.agent
-        return self.graph.invoke(state, config=config)
+        previous = trust.current_origin()
+        trust.set_origin(job.origin or "")
+        token = trust.set_cancel_check(lambda: self._is_cancelled_now(job.id))
+        try:
+            return self.graph.invoke(state, config=config)
+        finally:
+            trust.reset_cancel_check(token)
+            trust.set_origin(previous)
 
     def _finish(self, job: Job, out: dict) -> None:
         interrupts = out.get("__interrupt__") or []
@@ -227,10 +265,22 @@ class WorkerPool:
                 value = {}
             draft = value.get("draft", "")
             slug = Path(draft).stem if draft else None
+            if self._is_cancelled_now(job.id):
+                # A cancel landed after the graph parked the interrupt: never
+                # leave the job resumable.
+                if self._safe_status(job.id, JobStatus.cancelled):
+                    metrics.JOB_RESULTS.inc(status=JobStatus.cancelled.value)
+                return
             recorded = self._safe_status(
                 job.id, JobStatus.awaiting_approval, draft_slug=slug
             )
             if recorded:
+                if self._is_cancelled_now(job.id):
+                    # A cancel landed between the check above and the park:
+                    # never leave the job resumable.
+                    if self._safe_status(job.id, JobStatus.cancelled):
+                        metrics.JOB_RESULTS.inc(status=JobStatus.cancelled.value)
+                    return
                 metrics.JOB_RESULTS.inc(status=JobStatus.awaiting_approval.value)
             return
         result = final_result(out)

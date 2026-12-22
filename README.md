@@ -379,3 +379,242 @@ keeps serving. Deleting the file reloads to "no toolsets"; an empty or non-mappi
 file is rejected (422) rather than silently treated as empty. MCP-backed
 toolsets are resolved again after the MCP servers start, so they pick up tools
 that only exist once the servers are up.
+
+## A2A
+
+staffd speaks A2A 1.0 over JSON-RPC 2.0, so another agent can research a question,
+review work or draft something here without an operator in the loop. The adapter lives in
+`src/staffd/a2a/` and is deliberately small: JSON-RPC plus SSE streaming, no push, text
+parts only.
+
+**Agent Card (discovery).** `GET /.well-known/agent-card.json` is public - no token - and
+served with `Cache-Control: no-store`. It names the interface URL, the protocol version,
+the exposed skills and the bearer scheme, and nothing else about the deployment (no hosts,
+tools or paths). Its values come from `a2a.card` in config:
+
+```yaml
+a2a:
+  card:
+    card_name: staffd
+    card_description: Research, review and drafting agents.
+    card_version: 0.1.0
+    public_url: http://127.0.0.1:4700/a2a   # the URL advertised in the card
+    exposed_skills: [researcher, reviewer, drafter]  # skills a message may route to
+    default_skill: researcher              # used when the message names none
+    max_text_chars: 20000                  # cap on one message's text
+    max_streams: 8                         # concurrent open SSE streams
+```
+
+**Endpoint.** `POST /a2a` takes one JSON-RPC 2.0 request. Two headers are required:
+
+- `A2A-Version: 1.0` - checked first; anything else returns `-32009` before the body is
+  validated.
+- `Authorization: Bearer <token>` - the A2A token, `STAFFD_A2A_TOKEN`.
+
+**Token split.** Operator routes (`/run`, `/jobs`, `/resume`, `/admin/reload`, ...) use
+`STAFFD_API_TOKEN`; `/a2a` uses `STAFFD_A2A_TOKEN` only. The A2A token is rejected on
+operator routes - with an operator token configured it gets the generic
+`401 invalid or missing token`, and when `STAFFD_API_TOKEN` is unset the detail is
+`401 the A2A token cannot authorize this route` - and the operator token does not
+authorize `/a2a`. Give the A2A token only to agents you want to reach A2A, and keep the
+operator token for humans and local tooling. Configure an operator token
+(`STAFFD_API_TOKEN`) whenever you hand out the A2A token: with `allow_unauthenticated`
+set and no operator token, a caller can simply omit the token and reach `/resume`.
+
+| Method | Params | Result |
+|---|---|---|
+| `SendMessage` | `message` (`messageId`, `role: "user"`, `parts: [{text}]`, optional `contextId`, optional `metadata.skill`), optional `configuration.returnImmediately` | `{task}` |
+| `GetTask` | `id` | `{task}` |
+| `ListTasks` | optional `pageSize` (default 50, max 100), `pageToken` | `{tasks, nextPageToken}` |
+| `CancelTask` | `id` | `{task}` |
+
+```bash
+curl -s http://127.0.0.1:4700/a2a \
+  -H "A2A-Version: 1.0" \
+  -H "Authorization: Bearer $STAFFD_A2A_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"SendMessage","params":{
+        "message":{"messageId":"m-1","role":"user",
+                   "parts":[{"text":"What does staffd do?"}],
+                   "metadata":{"skill":"researcher"}},
+        "configuration":{"returnImmediately":true}}}'
+```
+
+`SendMessage` waits up to 120 s for the task to reach a state that will not change by itself
+(auth required, completed, failed, canceled) unless `returnImmediately` is true. A reply
+retrying the same `messageId` returns the original task (dedupe). `contextId` continues an
+existing thread. Tasks are scoped to the caller's origin (`a2a:<client>`): a request may set
+top-level `params.metadata.clientId` (`[a-z0-9-]{1,32}`) to label its client, and
+`GetTask`/`ListTasks`/`CancelTask` only ever see that label's tasks - anything else is
+`TASK_NOT_FOUND`. All holders of the single A2A token share one trust domain: `clientId` is
+a label, not an isolation boundary between callers.
+
+**Error codes.** Errors come back as JSON-RPC `error` objects (`{code, message}`):
+
+| Code | Name | Meaning |
+|---|---|---|
+| `-32600` | `INVALID_REQUEST` | Not a JSON-RPC 2.0 request (`jsonrpc`, `method`, `id`, `params` shape) |
+| `-32601` | `METHOD_NOT_FOUND` | Unknown method |
+| `-32602` | `INVALID_PARAMS` | Bad message, skill, context, page or cancel params (also a busy context) |
+| `-32603` | `INTERNAL` | Unexpected server error - details are logged locally, never returned |
+| `-32001` | `TASK_NOT_FOUND` | Unknown task, another client's task, or a non-A2A job |
+| `-32002` | `TASK_NOT_CANCELABLE` | Task already terminal or no longer cancelable |
+| `-32004` | `UNSUPPORTED_OPERATION` | `SubscribeToTask` on an already-terminal task |
+| `-32005` | `CONTENT_TYPE_NOT_SUPPORTED` | A message part other than text |
+| `-32009` | `VERSION_NOT_SUPPORTED` | Missing or wrong `A2A-Version` header |
+
+`-32700` (parse) and `-32003` (push not supported) are reserved in `a2a/errors.py` but not
+emitted yet; malformed JSON is rejected by the HTTP layer with a 422 before the RPC handler
+runs.
+
+**State mapping.** A2A task state is derived from the staffd job:
+
+| staffd job | A2A state |
+|---|---|
+| `queued` | `TASK_STATE_SUBMITTED` |
+| `running` | `TASK_STATE_WORKING` |
+| `awaiting_approval` | `TASK_STATE_AUTH_REQUIRED` |
+| `done` | `TASK_STATE_COMPLETED` |
+| `failed` | `TASK_STATE_FAILED` |
+| `cancelled` | `TASK_STATE_CANCELED` |
+
+`TASK_STATE_AUTH_REQUIRED` means a tool needs approval: the task's status message names the
+tool and draft slug, and a human decides on the staffd host (`POST /jobs/{id}/resume`) - A2A
+cannot approve. Completed tasks carry the result file as an artifact (`text/markdown`).
+
+**Streaming (SSE).** `POST /a2a/stream` is the streaming counterpart of `/a2a`: the same
+`A2A-Version` and bearer headers, one JSON-RPC request, and a `text/event-stream` response
+served with `Cache-Control: no-store`. Two methods are served there:
+
+| Method | Params | Events |
+|---|---|---|
+| `SendStreamingMessage` | the same `message` (and optional `configuration`) as `SendMessage` | the task snapshot, then every event |
+| `SubscribeToTask` | `id` | the current snapshot, then only events after it |
+
+Each frame is `data: <json>` followed by a blank line; the payload is a JSON-RPC 2.0
+response carrying the request's `id`. The `result` holds exactly one of three shapes:
+
+- `{"task": ...}` - the task snapshot; always the first event.
+- `{"statusUpdate": {taskId, contextId, seq, final, status}}` - one state transition,
+  where `seq` is that event's durable sequence number.
+- `{"artifactUpdate": {taskId, contextId, seq, lastChunk, artifact}}` - the result
+  artifact, sent after a `COMPLETED` status update; `lastChunk: true` marks it as the
+  final artifact chunk.
+
+**Reconnect with the last seq.** `SubscribeToTask` re-opens a task you already have: it
+starts with a fresh snapshot and tails from the snapshot's seq, so nothing after it is
+skipped. Every `statusUpdate` carries its durable `seq`, so a client that persists the last
+seq it processed can also resume the stream generator directly from it
+(`event_stream(..., start_seq=last_seq)`). Resuming is exclusive of that seq - the next
+event recorded for this task (a strictly greater seq), with no gap and no repeat. An event
+committed between the snapshot and the resume point is repeated, never lost.
+
+**Concurrency limit.** Each open stream holds one of `a2a.card.max_streams` permits
+(default 8). A stream is a long-lived connection pinning a threadpool thread while it
+polls, so the cap keeps a flood of idle streams (for example many `AUTH_REQUIRED` waits)
+from starving the other routes. When every permit is taken, `/a2a/stream` answers HTTP
+`429` (`Retry-After: 1`) before any SSE is started - the stream has not begun, so the
+refusal is a plain HTTP status rather than an SSE error frame. A permit is returned when
+its stream finishes, errors or the client disconnects.
+
+**Keepalive.** While a task is idle the stream emits the SSE comment `: keepalive` every 15
+seconds, so a proxy or client does not time the connection out, for example during an
+`AUTH_REQUIRED` wait.
+
+**Terminal semantics.** The stream closes after a terminal state - `TASK_STATE_COMPLETED`,
+`TASK_STATE_FAILED` or `TASK_STATE_CANCELED` - with the final `statusUpdate`
+(`final: true`), plus the artifact when completed. `TASK_STATE_AUTH_REQUIRED` is not
+terminal: the stream stays open while a human decides on the host. `SubscribeToTask` on an
+already-terminal task returns `-32004` (`UNSUPPORTED_OPERATION`); read it with `GetTask`.
+
+**Disconnect never cancels.** The stream only reads the job store. Closing the connection
+(or the generator) stops delivery, not the task: the job keeps running and its events stay
+durable for the next subscriber. Cancellation is explicit, through `CancelTask`.
+
+**Not supported yet.** Push notifications (`PushNotificationConfig` methods) and non-text
+parts (file or data) - send text only. The Agent Card advertises `streaming` from config
+(`a2a.card.streaming`, true by default) and `pushNotifications: false`. A2A work is also
+capped by the `a2a` policy in config: `allowed_mcp_tools` (default `ddg__*`, `fetch__*`) and
+`allow_shell`/`allow_fleet` (both off by default).
+
+**Skills and the A2A ceiling.** A message selects its staff role with
+`message.metadata.skill`; with no skill it goes to `a2a.card.default_skill`
+(`researcher`), and a skill not listed in `a2a.card.exposed_skills` is rejected with
+`-32602` (`skill '<name>' is not exposed`). The default exposed skills are `researcher`,
+`reviewer` and `drafter`:
+
+| Skill | Card name | What it can do under the A2A ceiling |
+|---|---|---|
+| `researcher` | Research | `web_search`, the local knowledge base (`rag_query`), and MCP tools matching `a2a.allowed_mcp_tools` (`ddg__*`, `fetch__*` by default) |
+| `reviewer` | Review | Read-only critique of the work it is sent; its `run_shell` is refused because A2A does not allow shell |
+| `drafter` | Draft | Composes drafts and briefings and returns them in the reply; `write_draft` and `run_shell` are refused because A2A allows neither writes nor shell |
+
+Exposing a role never widens its ceiling. Every A2A job runs as origin `a2a:<clientId>`,
+and the `a2a` policy applies on top of each role's own `config/permissions.yaml`
+allow-list: MCP tools outside `allowed_mcp_tools` are denied, and shell, fleet and draft
+writes are refused unless the policy enables them (`allow_shell`, `allow_fleet`; writes
+have no switch). Turn `allow_shell` on only if you want A2A callers to run a role's
+allow-listed commands.
+
+**At-most-once approvals.** An approval-gated MCP tool runs at most once per decision and
+never after a rejection or a cancel. The approval node first checks the job's
+cancellation, then an on-disk execution receipt (`state/approvals/<slug>.executed`)
+before calling the tool; the receipt is written just before execution, so a resumed task
+that finds one does not run again. A2A cannot approve - the task parks at
+`TASK_STATE_AUTH_REQUIRED` and a human decides on the host - but the guarantees cover
+every resume path. The operation matrix in `tests/test_a2a_at_most_once.py` proves them
+against the real graph:
+
+| Operation | Sequence | Guarantee |
+|---|---|---|
+| approve | run -> `AUTH_REQUIRED` -> resume `yes` | executed exactly once; a second `/jobs/{id}/resume` is `409` and a thread `/resume` reaches the finished graph - no second execution |
+| reject | run -> `AUTH_REQUIRED` -> resume `no` | never executed, no receipt |
+| cancel | run -> `AUTH_REQUIRED` -> `CancelTask` -> resume `yes` | the resume is refused (`result: cancelled`) and the tool never executes; later resumes stay refused |
+| restart | crash after execution but before the checkpoint (receipt on disk) -> a fresh app resumes | reports `already executed` and never runs again |
+
+The receipt is claimed with an existence check, not an atomic create, so two truly
+concurrent resumes of the same interrupt are outside what the matrix guarantees.
+
+**Smoke script.** `scripts/a2a_smoke.py` is a stdlib-only live client: it sends one message,
+polls `GetTask` and prints the final task JSON. The token is read from `STAFFD_A2A_TOKEN`
+only - it is never a command-line argument.
+
+```bash
+STAFFD_A2A_TOKEN=... python scripts/a2a_smoke.py "Summarize what staffd can do."
+STAFFD_A2A_TOKEN=... python scripts/a2a_smoke.py --base-url http://127.0.0.1:4700 \
+  --skill reviewer --timeout 60 "Review the last diff."
+```
+
+`--base-url` defaults to `$STAFFD_URL` or `http://127.0.0.1:4700`. Progress goes to stderr,
+the task JSON to stdout. Exit codes: `0` reached a stable state, `1` RPC/HTTP error, `2` poll
+timeout.
+
+**Delegation (calling a peer).** staffd is also an A2A client: with a peer configured, the
+executor can hand a message to another A2A agent with the `a2a_delegate` tool. Delegation is
+disabled by default - `a2a.card.delegate_urls` is empty, so the executor has no such tool.
+To add a peer, list its endpoint and give staffd a bearer token the peer accepts (read from
+`STAFFD_A2A_TOKEN` by default, the same env var the inbound side uses), then restart:
+
+```yaml
+a2a:
+  card:
+    delegate_urls: [http://192.168.1.9:4700/a2a]   # peer A2A endpoints
+```
+
+- **URL allow-list.** A URL is allowed only when its exact origin - scheme, host and port,
+  default ports normalised - matches a configured entry; path and query are ignored, and a
+  malformed URL never matches. The rule is enforced twice: the tool refuses anything else
+  before approval, and the approved-action executor re-checks it before attaching the bearer
+  token.
+- **Approval.** An allow-listed delegation always needs a human: the job parks at
+  `awaiting_approval` and someone resumes it with `POST /jobs/{id}/resume` (`"yes"` or
+  `"no"`). The usual at-most-once receipt applies, so one decision runs at most one
+  delegation. A2A callers cannot approve: inside a dispatched sub-run a delegation request
+  is refused (`approval not available inside a dispatched sub-run`).
+- **Untrusted output.** The peer's reply comes back as a tool observation - data, not
+  instructions. It is never parsed into tool calls and cannot widen the caller's tools or
+  allow-list, and it is truncated to `a2a.card.max_text_chars` (marked `[truncated]`)
+  before it enters the prompt. Treat it as text from a remote system however it is phrased.
+- **Identity and skill.** The peer sees the caller as `clientId: staffd`. `skill` is
+  optional and rides in the message metadata; the peer's `default_skill` applies when it
+  is omitted.

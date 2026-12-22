@@ -4,6 +4,7 @@ from langchain_core.tools import tool
 
 from ..config import PermissionsConfig
 from ..permissions import PermissionDenied
+from ..trust import ensure_local_action
 
 _permissions: PermissionsConfig | None = None
 
@@ -48,6 +49,7 @@ def _select_root(roots: list[Path], kind: str) -> Path:
 @tool
 def write_draft(slug: str, content: str, role: str, kind: str = "drafts") -> str:
     """Write a draft markdown file under the role's write root named `kind`."""
+    ensure_local_action("write")
     if _permissions is None:
         raise RuntimeError("permissions not configured")
     policy = _permissions.roles.get(role)

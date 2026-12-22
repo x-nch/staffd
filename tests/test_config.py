@@ -54,7 +54,7 @@ def _write_minimal(tmp_path):
     (tmp_path / "permissions.yaml").write_text(yaml.safe_dump({"roles": {}}))
 
 
-def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None):
+def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None, a2a=None):
     import yaml
 
     from staffd.config import load_config
@@ -67,14 +67,13 @@ def _load(tmp_path, models=None, permissions=None, mcp=None, toolsets=None):
     if toolsets is not None:
         (tmp_path / "toolsets.yaml").write_text(yaml.safe_dump(toolsets))
     (tmp_path / "models.yaml").write_text(yaml.safe_dump(models))
-    (tmp_path / "staff.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "workspace": str(tmp_path / "ws"),
-                "staff": {"ops": {"mission": "m", "model_role": "a"}},
-            }
-        )
-    )
+    staff_raw = {
+        "workspace": str(tmp_path / "ws"),
+        "staff": {"ops": {"mission": "m", "model_role": "a"}},
+    }
+    if a2a is not None:
+        staff_raw["a2a"] = a2a
+    (tmp_path / "staff.yaml").write_text(yaml.safe_dump(staff_raw))
     (tmp_path / "permissions.yaml").write_text(
         yaml.safe_dump(permissions if permissions is not None else {"roles": {}})
     )
@@ -183,6 +182,28 @@ def test_toolsets_parse_and_default(tmp_path):
     assert cfg.toolsets.agents.roles["researcher"] == ["research"]
     # no file -> empty
     assert _load(tmp_path / "other").toolsets.toolsets == {}
+
+
+def test_a2a_card_parses_from_staff_yaml(tmp_path):
+    cfg = _load(
+        tmp_path,
+        a2a={"card": {"exposed_skills": ["researcher"], "max_text_chars": 5000, "max_streams": 2}},
+    )
+    assert cfg.a2a.card.exposed_skills == ["researcher"]
+    assert cfg.a2a.card.max_text_chars == 5000
+    assert cfg.a2a.card.max_streams == 2
+    assert cfg.a2a.card.card_name == "staffd"
+
+
+def test_a2a_card_defaults_when_missing(tmp_path):
+    cfg = _load(tmp_path)
+    assert cfg.a2a.card.exposed_skills == ["researcher", "reviewer", "drafter"]
+    assert cfg.a2a.card.default_skill == "researcher"
+    assert cfg.a2a.card.card_description == "Research, review and drafting agents."
+    assert cfg.a2a.card.card_version == "0.1.0"
+    assert cfg.a2a.card.public_url == "http://127.0.0.1:4700/a2a"
+    assert cfg.a2a.card.max_text_chars == 20000
+    assert cfg.a2a.card.max_streams == 8
 
 
 def test_real_config_grants_no_python_pytest_allowlist():

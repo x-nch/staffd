@@ -91,7 +91,8 @@ def test_approved_tool_executes_exactly_once(tmp_path):
     app.invoke(_pending_tool(), config=cfg)
     out = app.invoke(Command(resume="yes"), config=cfg)
     assert reg.calls == [("fake__echo", {"text": "hi"})]
-    assert out["result"] == "approved: MCP tool fake__echo"
+    assert out["result"].startswith("approved: MCP tool fake__echo")
+    assert "executed-output" in out["result"]   # the tool/peer answer is surfaced
     assert any("executed-output" in m.content for m in out.get("messages", []))
     assert "Status: approved" in (tmp_path / "drafts/mcp-fake-echo-1.md").read_text()
 
@@ -138,3 +139,71 @@ def test_execution_receipt_prevents_second_execution(tmp_path):
     out = app.invoke(Command(resume="yes"), config=cfg)
     assert reg.calls == []
     assert "already executed" in out["result"]
+
+
+class _FakeApprovedActions:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, tool, arguments):
+        self.calls.append((tool, arguments))
+        return "delegated-output"
+
+
+def test_approved_actions_executor_runs_exactly_once(tmp_path):
+    app = _graph()
+    reg = _FakeRegistry()
+    executor = _FakeApprovedActions()
+    cfg = {
+        "configurable": {
+            "thread_id": "aa1",
+            "workspace": tmp_path,
+            "mcp_registry": reg,
+            "approved_actions": executor,
+        }
+    }
+    app.invoke(_pending_tool(), config=cfg)
+    out = app.invoke(Command(resume="yes"), config=cfg)
+
+    assert executor.calls == [("fake__echo", {"text": "hi"})]
+    assert reg.calls == []  # the approved-actions map is consulted first
+    assert any("delegated-output" in m.content for m in out.get("messages", []))
+
+    # The receipt guards the executor path too: a fresh run on the same slug
+    # (new thread and graph, same workspace) never executes again.
+    app2 = _graph()
+    cfg2 = {
+        "configurable": {
+            "thread_id": "aa2",
+            "workspace": tmp_path,
+            "approved_actions": executor,
+        }
+    }
+    app2.invoke(_pending_tool(), config=cfg2)
+    out2 = app2.invoke(Command(resume="yes"), config=cfg2)
+    assert executor.calls == [("fake__echo", {"text": "hi"})]
+    assert "already executed" in out2["result"]
+
+
+def test_rejected_tool_never_runs_approved_actions(tmp_path):
+    app = _graph()
+    executor = _FakeApprovedActions()
+    cfg = {
+        "configurable": {
+            "thread_id": "aa3",
+            "workspace": tmp_path,
+            "approved_actions": executor,
+        }
+    }
+    app.invoke(_pending_tool(), config=cfg)
+    out = app.invoke(Command(resume="no"), config=cfg)
+
+    assert executor.calls == []
+    assert out["result"] == "rejected: MCP tool fake__echo"
+
+
+def test_pending_slugs_are_unique_within_the_same_second():
+    from staffd.approvals import pending_from_tool_loop
+
+    out = {"approval": {"tool": "fake__echo", "arguments": {"text": "hi"}}, "messages": []}
+    assert pending_from_tool_loop(out)["slug"] != pending_from_tool_loop(out)["slug"]

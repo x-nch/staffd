@@ -174,6 +174,121 @@ def test_cancel_queued_job(tmp_path):
     assert pool.store.get(job.id).status is JobStatus.cancelled
 
 
+def test_cancel_rejects_pending_approval(tmp_path):
+    pool = _pool(tmp_path, FakeGraph({}))
+    job = pool.store.create("t-approval", "drafter", "send reply")
+    pool.store.set_status(job.id, JobStatus.running)
+    pool.store.set_status(job.id, JobStatus.awaiting_approval)
+
+    assert pool.cancel(job.id) is True
+
+    assert pool.store.get(job.id).status is JobStatus.cancelled
+    assert pool.cancel(job.id) is False  # already cancelled, nothing left to reject
+
+
+def test_cancel_awaiting_approval_tolerates_concurrent_resume(tmp_path, monkeypatch):
+    pool = _pool(tmp_path, FakeGraph({}))
+    job = pool.store.create("t-approval-race", "drafter", "send reply")
+    pool.store.set_status(job.id, JobStatus.running)
+    pool.store.set_status(job.id, JobStatus.awaiting_approval)
+    stale = pool.store.get(job.id)                    # snapshot before the race
+    pool.store.set_status(job.id, JobStatus.running)  # a concurrent resume wins
+    real_get = pool.store.get
+    monkeypatch.setattr(
+        pool.store, "get", lambda jid: stale if jid == job.id else real_get(jid)
+    )
+
+    assert pool.cancel(job.id) is False
+
+    assert JobStore.get(pool.store, job.id).status is JobStatus.running
+
+
+def test_finish_never_parks_a_cancelled_job(tmp_path):
+    class _Interrupt:
+        value = {"draft": "/ws/drafts/reply-1.md", "action": "Email reply"}
+
+    pool = _pool(tmp_path, FakeGraph({}))
+    job = pool.store.create("t-park-cancel", "drafter", "send reply")
+    pool.store.set_status(job.id, JobStatus.running)
+    assert pool.cancel(job.id) is True                # marker set while running
+
+    pool._finish(pool.store.get(job.id), {"__interrupt__": [_Interrupt()]})
+
+    final = pool.store.get(job.id)
+    assert final.status is JobStatus.cancelled
+    assert final.draft_slug is None
+
+
+def test_worker_restores_previous_cancel_check(tmp_path):
+    from staffd import trust
+
+    outer = trust.set_cancel_check(lambda: True)
+    try:
+        pool = _pool(tmp_path, FakeGraph({"t-restore": [{"result": "ok"}]}))
+        job = pool.store.create("t-restore", "general", "x")
+        pool.submit(job)
+        pool.run_once()
+        assert pool.store.get(job.id).status is JobStatus.done
+        with pytest.raises(trust.JobCancelled):
+            trust.ensure_active()  # the outer check is back after the job ran
+    finally:
+        trust.reset_cancel_check(outer)
+
+
+def test_is_cancelled_now_does_not_consume_marker(tmp_path):
+    pool = _pool(tmp_path, FakeGraph({}))
+    job = pool.store.create("t-marker", "general", "x")
+    pool.store.set_status(job.id, JobStatus.running)
+    assert pool.cancel(job.id) is True
+
+    assert pool._is_cancelled_now(job.id) is True
+    assert pool._is_cancelled_now(job.id) is True
+    assert job.id in pool._cancelled
+
+
+def test_job_cancelled_mid_run_is_not_retried(tmp_path):
+    from staffd.trust import JobCancelled
+
+    class CancellingGraph:
+        def __init__(self):
+            self.calls = 0
+
+        def invoke(self, inp, config):
+            self.calls += 1
+            raise JobCancelled("job cancelled")
+
+    graph = CancellingGraph()
+    pool = _pool(tmp_path, graph, max_retries=3, retry_backoff_seconds=0)
+    job = pool.store.create("t-cancel-run", "general", "x")
+    pool.submit(job)
+    pool.run_once()
+
+    assert graph.calls == 1
+    assert pool.store.get(job.id).status is JobStatus.cancelled
+
+
+def test_cancel_check_is_installed_for_graph_invocation(tmp_path):
+    from staffd import trust
+
+    class CancellingGraph:
+        pool = None
+        job_id = None
+
+        def invoke(self, inp, config):
+            self.pool.cancel(self.job_id)
+            trust.ensure_active()  # must raise: this job was just cancelled
+            return {"result": "should not finish"}
+
+    graph = CancellingGraph()
+    pool = _pool(tmp_path, graph)
+    job = pool.store.create("t-check", "general", "x")
+    graph.pool, graph.job_id = pool, job.id
+    pool.submit(job)
+    pool.run_once()
+
+    assert pool.store.get(job.id).status is JobStatus.cancelled
+
+
 def test_max_concurrency_bounds_workers(tmp_path):
     pool = _pool(tmp_path, FakeGraph({}), max_workers=1)
     assert pool.max_workers == 1
@@ -358,3 +473,51 @@ def test_job_timeout_marks_failed_and_replaces_slot(tmp_path):
     finally:
         release.set()
         pool.stop(drain_timeout=1)
+
+
+def test_finish_cancel_landing_before_park_is_not_lost(tmp_path, monkeypatch):
+    """A cancel between the pre-park check and the park must not leave the job
+    resumable: the worker re-checks and moves awaiting_approval -> cancelled."""
+
+    class _Interrupt:
+        value = {"draft": "/ws/drafts/reply-1.md", "action": "Email reply"}
+
+    pool = _pool(tmp_path, FakeGraph({}))
+    job = pool.store.create("t-park-race", "drafter", "send reply")
+    pool.store.set_status(job.id, JobStatus.running)
+    real_safe_status = pool._safe_status
+
+    def cancel_then_park(job_id, status, **fields):
+        if status is JobStatus.awaiting_approval:
+            # The job is still `running`, so cancel only sets the in-memory
+            # marker - exactly the cancel that lands inside the TOCTOU window.
+            assert pool.cancel(job_id) is True
+        return real_safe_status(job_id, status, **fields)
+
+    monkeypatch.setattr(pool, "_safe_status", cancel_then_park)
+    pool._finish(pool.store.get(job.id), {"__interrupt__": [_Interrupt()]})
+
+    assert pool.store.get(job.id).status is JobStatus.cancelled
+
+
+def test_graph_invocation_propagates_a2a_origin(tmp_path):
+    from staffd import trust
+
+    seen: list[str] = []
+
+    class OriginProbeGraph:
+        def invoke(self, inp, config):
+            seen.append(trust.current_origin())
+            trust.ensure_mcp_allowed("gmail__read_email")  # denied for A2A origins
+            return {"result": "ok"}
+
+    pool = _pool(tmp_path, OriginProbeGraph(), max_retries=0)
+    job = pool.store.create("t-origin", "general", "x", origin="a2a:alpha")
+    pool.submit(job)
+    pool.run_once()
+
+    failed = pool.store.get(job.id)
+    assert seen == ["a2a:alpha"]
+    assert failed.status is JobStatus.failed
+    assert "a2a:alpha" in (failed.error or "")
+    assert trust.current_origin() == ""

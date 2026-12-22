@@ -160,6 +160,32 @@ def test_api_open_without_token_env(monkeypatch):
     assert TestClient(app).get("/jobs").status_code == 200
 
 
+def test_a2a_token_cannot_authorize_operator_routes(monkeypatch, tmp_path):
+    monkeypatch.setenv("STAFFD_A2A_TOKEN", "a2a-secret")
+    monkeypatch.delenv("STAFFD_API_TOKEN", raising=False)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    # open mode is on in the repo config, but the A2A credential still must not pass
+    assert client.get("/jobs", headers={"Authorization": "Bearer a2a-secret"}).status_code == 401
+    assert client.post("/resume", json={"thread_id": "x", "decision": "yes"},
+                       headers={"Authorization": "Bearer a2a-secret"}).status_code == 401
+
+
+def test_operator_token_is_not_an_a2a_token(monkeypatch, tmp_path):
+    from staffd.api import require_a2a_token
+    from fastapi import HTTPException
+    monkeypatch.setenv("STAFFD_A2A_TOKEN", "a2a-secret")
+    monkeypatch.setenv("STAFFD_API_TOKEN", "op-secret")
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    class _Req:  # minimal request stand-in
+        class app: state = type("S", (), {"config": app.state.config})()
+    import pytest
+    with pytest.raises(HTTPException) as exc:
+        require_a2a_token(_Req(), "Bearer op-secret")
+    assert exc.value.status_code == 401
+    require_a2a_token(_Req(), "Bearer a2a-secret")  # no raise
+
+
 def test_create_app_configures_permission_globals(monkeypatch):
     from staffd.tools import shell, workspace
 
@@ -339,6 +365,140 @@ def test_resume_rejects_second_resume_while_running(tmp_path):
     assert r.json()["status"] == "running"
 
 
+class _OriginProbe:
+    """Stand-in graph that applies the MCP ceiling and records the origin it saw."""
+
+    def __init__(self) -> None:
+        self.seen: list[str] = []
+
+    def invoke(self, state, config=None):
+        from staffd import trust
+        from staffd.permissions import PermissionDenied
+
+        trust.ensure_mcp_allowed("gmail__read_email")  # denied for A2A origins
+        self.seen.append(trust.current_origin())
+        return {"result": "ok"}
+
+
+def test_resume_job_keeps_a2a_origin_ceiling(monkeypatch, tmp_path):
+    from staffd import trust
+    from staffd.jobs import JobStatus
+    from staffd.permissions import PermissionDenied
+
+    probe = _OriginProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    a2a = app.state.store.create("t-a2a", "supervisor", "hi", origin="a2a:alpha")
+    app.state.store.set_status(a2a.id, JobStatus.running)
+    app.state.store.set_status(a2a.id, JobStatus.awaiting_approval)
+    with pytest.raises(PermissionDenied):
+        client.post(f"/jobs/{a2a.id}/resume", json={"decision": "yes"})
+    assert trust.current_origin() == ""
+
+    local = app.state.store.create("t-local", "supervisor", "hi")
+    app.state.store.set_status(local.id, JobStatus.running)
+    app.state.store.set_status(local.id, JobStatus.awaiting_approval)
+    r = client.post(f"/jobs/{local.id}/resume", json={"decision": "yes"})
+    assert r.status_code == 200
+    assert probe.seen == [""]
+    assert trust.current_origin() == ""
+
+
+def test_resume_thread_uses_latest_job_origin(monkeypatch, tmp_path):
+    from staffd import trust
+    from staffd.permissions import PermissionDenied
+
+    probe = _OriginProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    app.state.store.create("t-thread-a2a", "supervisor", "hi", origin="a2a:alpha")
+
+    with pytest.raises(PermissionDenied):
+        client.post("/resume", json={"thread_id": "t-thread-a2a", "decision": "yes"})
+    assert trust.current_origin() == ""
+
+    r = client.post("/resume", json={"thread_id": "t-unknown", "decision": "yes"})
+    assert r.status_code == 200
+    assert probe.seen == [""]
+    assert trust.current_origin() == ""
+
+
+def test_resume_thread_prefers_parked_job_origin(monkeypatch, tmp_path):
+    from staffd import trust
+    from staffd.jobs import JobStatus
+    from staffd.permissions import PermissionDenied
+
+    probe = _OriginProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    parked = app.state.store.create("t-thread-mixed", "supervisor", "hi", origin="a2a:alpha")
+    app.state.store.set_status(parked.id, JobStatus.running)
+    app.state.store.set_status(parked.id, JobStatus.awaiting_approval)
+    # Newer local job: the thread's newest row, but not the one being resumed.
+    app.state.store.create("t-thread-mixed", "supervisor", "hi")
+
+    with pytest.raises(PermissionDenied):
+        client.post("/resume", json={"thread_id": "t-thread-mixed", "decision": "yes"})
+    assert trust.current_origin() == ""
+
+
+class _CancelMidResumeProbe:
+    """Cancels the job mid-resume, then asks whether the work may continue."""
+
+    pool = None
+
+    def invoke(self, state, config=None):
+        from staffd import trust
+
+        thread = config["configurable"]["thread_id"]
+        job = self.pool.store.latest_for_thread(thread)
+        self.pool.cancel(job.id)
+        trust.ensure_active()  # must raise JobCancelled
+        return {"result": "should not finish"}
+
+
+def test_resume_job_installs_cancel_check(monkeypatch, tmp_path):
+    from staffd.jobs import JobStatus
+
+    probe = _CancelMidResumeProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    probe.pool = app.state.pool
+    job = app.state.store.create("t-cancel-resume", "supervisor", "hi")
+    app.state.store.set_status(job.id, JobStatus.running)
+    app.state.store.set_status(job.id, JobStatus.awaiting_approval)
+
+    r = client.post(f"/jobs/{job.id}/resume", json={"decision": "yes"})
+
+    assert r.status_code == 200
+    assert r.json()["status"] == "cancelled"
+    assert app.state.store.get(job.id).status is JobStatus.cancelled
+
+
+def test_resume_thread_installs_cancel_check(monkeypatch, tmp_path):
+    from staffd.jobs import JobStatus
+
+    probe = _CancelMidResumeProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    probe.pool = app.state.pool
+    job = app.state.store.create("t-thread-cancel", "supervisor", "hi")
+    app.state.store.set_status(job.id, JobStatus.running)
+
+    r = client.post("/resume", json={"thread_id": "t-thread-cancel", "decision": "yes"})
+
+    assert r.status_code == 200
+    assert r.json() == {"thread_id": "t-thread-cancel", "result": "cancelled"}
+    assert app.state.store.get(job.id).status is JobStatus.cancelled
+
+
 def _write_schedule(cfg_dir: Path, entries: list[dict]) -> None:
     (cfg_dir / "schedule.yaml").write_text(yaml.safe_dump({"schedules": entries}))
 
@@ -493,3 +653,19 @@ def test_api_fails_closed_without_token_or_explicit_optin(tmp_path, monkeypatch)
     (cfg_dir / "staff.yaml").write_text(yaml.safe_dump(staff))
     app = create_app(config_dir=cfg_dir, checkpointer=InMemorySaver())
     assert TestClient(app).get("/jobs").status_code == 401
+
+
+def test_task_text_marks_remote_interrupted_states_as_remote():
+    from staffd.api import _task_text
+
+    task = {
+        "id": "t1",
+        "status": {
+            "state": "TASK_STATE_AUTH_REQUIRED",
+            "message": {"parts": [{"text": "Approval required for web_search"}]},
+        },
+    }
+    text = _task_text(task)
+    assert "PEER" in text
+    assert "NOT a staffd approval" in text
+    assert "Approval required for web_search" in text

@@ -34,3 +34,12 @@ skills:
   dirs:
   - ~/.agents/skills
   max_chars: 8000
+
+# A2A delegation (calling peer agents) is off by default: the executor only
+# gets the a2a_delegate tool - and every delegation still needs human
+# approval - when at least one peer endpoint is listed. Matching is by exact
+# origin (scheme, host, port), so list the peer's A2A endpoint URL.
+# a2a:
+#   card:
+#     delegate_urls:
+#       - http://127.0.0.1:4701/a2a

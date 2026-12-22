@@ -1,3 +1,4 @@
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
@@ -194,6 +195,17 @@ def test_unknown_tool_name_gets_corrective_feedback():
         isinstance(m, HumanMessage) and "unknown tool" in m.content and "echo" in m.content
         for m in out["messages"]
     )
+
+
+def test_tool_loop_stops_when_job_cancelled():
+    from staffd.trust import JobCancelled, set_cancel_check
+    replies = iter(['{"tool": "echo", "args": {}}'])
+    set_cancel_check(lambda: True)
+    try:
+        with pytest.raises(JobCancelled):
+            run_tool_loop(lambda m: AIMessage(content=next(replies)), "sys", [], {"echo": echo}, lambda n, a: None)
+    finally:
+        set_cancel_check(None)
 
 
 def test_unknown_tool_is_never_returned_as_the_answer():

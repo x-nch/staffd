@@ -6,6 +6,8 @@ dispatch depth, or multi-hop reliability.
 
 from langchain_core.runnables import RunnableConfig
 
+from .. import trust
+from ..approvals import SUBAGENT_APPROVAL_REFUSED, pending_from_tool_loop
 from ..config import AppConfig
 from ..models import invoke_with_resilience
 from ..state import StaffState
@@ -49,5 +51,8 @@ def post_ideator_node(state: StaffState, config: RunnableConfig) -> dict:
         return _validate(name, args)
 
     out = run_tool_loop(invoke, PROMPT, state.get("messages", []), tools, validate)
+    pending = pending_from_tool_loop(out)
     out.pop("approval", None)
+    if pending and trust.is_a2a() and trust.in_subagent():
+        return {**out, "result": SUBAGENT_APPROVAL_REFUSED}
     return out

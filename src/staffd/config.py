@@ -75,6 +75,7 @@ class ServiceConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 4700
     token_env: str = "STAFFD_API_TOKEN"
+    a2a_token_env: str = "STAFFD_A2A_TOKEN"
     allow_unauthenticated: bool = False
 
 
@@ -83,6 +84,32 @@ class WorkersConfig(BaseModel):
     job_timeout_minutes: int = 30
     max_retries: int = Field(default=2, ge=0)
     retry_backoff_seconds: float = 2.0
+
+
+class A2aConfig(BaseModel):
+    """Agent card metadata and limits served over A2A."""
+
+    exposed_skills: list[str] = Field(
+        default_factory=lambda: ["researcher", "reviewer", "drafter"]
+    )
+    default_skill: str = "researcher"
+    card_name: str = "staffd"
+    card_description: str = "Research, review and drafting agents."
+    card_version: str = "0.1.0"
+    public_url: str = "http://127.0.0.1:4700/a2a"
+    max_text_chars: int = 20000
+    max_streams: int = Field(default=8, ge=1)
+    streaming: bool = True
+    delegate_urls: list[str] = Field(default_factory=list)
+
+
+class A2aPolicy(BaseModel):
+    """Ceiling on what work arriving over A2A may do, per origin."""
+
+    allowed_mcp_tools: list[str] = Field(default_factory=lambda: ["ddg__*", "fetch__*"])
+    allow_shell: bool = False
+    allow_fleet: bool = False
+    card: A2aConfig = Field(default_factory=A2aConfig)
 
 
 class MisfirePolicy(StrEnum):
@@ -168,6 +195,7 @@ class AppConfig(BaseModel):
     permissions: PermissionsConfig
     service: ServiceConfig
     workers: WorkersConfig = Field(default_factory=WorkersConfig)
+    a2a: A2aPolicy = Field(default_factory=A2aPolicy)
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
@@ -189,6 +217,7 @@ def load_config(config_dir: Path) -> AppConfig:
     permissions = PermissionsConfig(**_load_yaml(config_dir / "permissions.yaml"))
     service = ServiceConfig(**staff_raw.get("service", {}))
     workers = WorkersConfig(**staff_raw.get("workers", {}))
+    a2a = A2aPolicy(**(staff_raw.get("a2a") or {}))
     schedule_path = config_dir / "schedule.yaml"
     schedules = SchedulesConfig()
     if schedule_path.exists():
@@ -212,6 +241,7 @@ def load_config(config_dir: Path) -> AppConfig:
         permissions=permissions,
         service=service,
         workers=workers,
+        a2a=a2a,
         schedules=schedules,
         mcp=mcp,
         skills=skills,

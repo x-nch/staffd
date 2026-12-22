@@ -132,6 +132,23 @@ def test_registry_read_only_tool_calls_server(tmp_path):
         registry.stop()
 
 
+def test_execute_approved_respects_a2a_ceiling():
+    from staffd import trust
+    from staffd.permissions import PermissionDenied
+
+    registry = _started([_make_spec(name="fake", command=_fake_server())])
+    try:
+        trust.set_origin("a2a:alpha")
+        try:
+            with pytest.raises(PermissionDenied):
+                registry.execute_approved("fake__echo", {"text": "hi"})
+        finally:
+            trust.set_origin("")
+        assert registry.execute_approved("fake__echo", {"text": "hi"}) == "called echo"
+    finally:
+        registry.stop()
+
+
 def test_registry_never_registers_forbidden_tools():
     registry = _started(
         [_make_spec(name="fake", command=_fake_server(extra_tools=("send_message",)))]

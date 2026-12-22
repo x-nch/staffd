@@ -5,6 +5,7 @@ from langchain_core.tools import tool
 
 from ..config import PermissionSet, PermissionsConfig
 from ..permissions import PermissionDenied, check_shell
+from ..trust import ensure_local_action
 
 _permissions: PermissionsConfig | PermissionSet | None = None
 
@@ -26,6 +27,7 @@ def _policy_for(role: str) -> PermissionSet | None:
 @tool
 def run_shell(command: str, role: str) -> str:
     """Run an allow-listed local shell command as a staff role."""
+    ensure_local_action("shell")
     if _permissions is None:
         raise RuntimeError("permissions not configured")
     policy = _policy_for(role)

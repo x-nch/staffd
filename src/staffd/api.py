@@ -5,21 +5,27 @@ import os
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import yaml
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from langchain_core.messages import HumanMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from . import metrics
+from . import metrics, trust
+from .a2a.card import agent_card
+from .a2a.client import A2aClient
+from .a2a.rpc import dispatch as dispatch_rpc
+from .a2a.rpc import dispatch_stream as dispatch_stream_rpc
+from .a2a.rpc import handle_rpc, handle_rpc_stream
 from .config import ScheduleEntry, ToolsetsConfig, load_config
 from .graph import build_graph
 from .jobs import JobStatus, JobStore
@@ -30,12 +36,88 @@ from .scheduler import Scheduler
 from .state import final_result
 from .skills import discover_skills
 from .tools import fleet, shell, workspace
+from .tools.a2a_delegate import is_allowlisted
 from .toolsets import ToolsetError, ToolsetRegistry
 from .worker import WorkerPool
 
 logger = logging.getLogger("staffd.api")
 
 _TICK_SECONDS = 30
+
+_TRUNCATED = "[truncated]"
+
+_T = TypeVar("_T")
+
+
+def _invoke_as(
+    origin: str,
+    fn: Callable[[], _T],
+    cancel_check: Callable[[], bool] | None = None,
+) -> _T:
+    """Run ``fn`` with the trust origin and cancel check set, restoring after."""
+    previous = trust.current_origin()
+    trust.set_origin(origin or "")
+    token = trust.set_cancel_check(cancel_check)
+    try:
+        return fn()
+    finally:
+        trust.reset_cancel_check(token)
+        trust.set_origin(previous)
+
+
+def make_subgraph_runner(graph: CompiledStateGraph) -> Callable[[str, str, dict], str]:
+    """Build the dispatch runner that runs a staff agent as an isolated sub-session."""
+
+    def _run_subgraph(agent: str, prompt: str, parent_cfg: dict) -> str:
+        thread = f"{parent_cfg.get('thread_id', 'main')}:sub:{uuid.uuid4().hex[:8]}"
+        sub_cfg = {"configurable": {**parent_cfg, "thread_id": thread}}
+        token = trust.set_in_subagent(True)
+        try:
+            out = graph.invoke(
+                {
+                    "messages": [HumanMessage(f"[dispatch as {agent}] {prompt}")],
+                    "dispatch_depth": sub_cfg["configurable"].get("dispatch_depth", 0),
+                },
+                config=sub_cfg,
+            )
+        finally:
+            trust.reset_in_subagent(token)
+        interrupts = out.get("__interrupt__") or []
+        if interrupts:
+            value = getattr(interrupts[0], "value", interrupts[0])
+            draft = value.get("draft") if isinstance(value, dict) else value
+            return (
+                f"dispatch stopped: the sub-agent needs approval (draft: {draft}); "
+                f"sub-thread {thread} is waiting and cannot be resumed from a dispatch"
+            )
+        if out.get("result"):
+            return out["result"]
+        messages = out.get("messages") or []
+        return messages[-1].content if messages else ""
+
+    return _run_subgraph
+
+
+def _task_text(task: dict) -> str:
+    """The text a peer's A2A task returned: artifact parts first, then the status message."""
+    texts: list[str] = []
+    artifacts = task.get("artifacts")
+    for artifact in artifacts if isinstance(artifacts, list) else []:
+        parts = artifact.get("parts") if isinstance(artifact, dict) else None
+        for part in parts if isinstance(parts, list) else []:
+            if isinstance(part, dict) and part.get("text"):
+                texts.append(str(part["text"]))
+    status = task.get("status")
+    state = status.get("state") if isinstance(status, dict) else None
+    if not texts:
+        message = status.get("message") if isinstance(status, dict) else None
+        parts = message.get("parts") if isinstance(message, dict) else None
+        for part in parts if isinstance(parts, list) else []:
+            if isinstance(part, dict) and part.get("text"):
+                texts.append(str(part["text"]))
+    if texts:
+        return "\n".join(texts)
+    return f"A2A task {task.get('id', 'unknown')} ended in {state or 'unknown state'} with no text"
 
 
 def _load_toolsets(config_dir: Path) -> ToolsetsConfig:
@@ -62,6 +144,9 @@ def require_token(
     service = request.app.state.config.service
     expected = os.environ.get(service.token_env) or None
     if expected is None:
+        a2a_expected = os.environ.get(service.a2a_token_env)
+        if a2a_expected and hmac.compare_digest(authorization or "", f"Bearer {a2a_expected}"):
+            raise HTTPException(status_code=401, detail="the A2A token cannot authorize this route")
         if service.allow_unauthenticated:
             return  # explicit loopback-only opt-in - warned at startup
         raise HTTPException(
@@ -75,6 +160,17 @@ def require_token(
             detail="invalid or missing token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+
+def require_a2a_token(
+    request: Request,
+    authorization: Annotated[str | None, Header()] = None,
+) -> None:
+    """The A2A credential - always required, never valid for operator routes."""
+    expected = os.environ.get(request.app.state.config.service.a2a_token_env)
+    if not expected or not hmac.compare_digest(authorization or "", f"Bearer {expected}"):
+        raise HTTPException(status_code=401, detail="invalid or missing A2A token",
+                            headers={"WWW-Authenticate": "Bearer"})
 
 
 class RunRequest(BaseModel):
@@ -99,6 +195,7 @@ def create_app(
 ) -> FastAPI:
     config_dir = config_dir or Path(__file__).parents[2] / "config"
     cfg = load_config(config_dir)
+    trust.configure_a2a(cfg.a2a)
     shell.configure_permissions(cfg.permissions)
     workspace.configure_permissions(cfg.permissions)
     fleet.configure_fleet(cfg.permissions.hosts)
@@ -173,6 +270,9 @@ def create_app(
     app.state.config = cfg
     app.state.checkpointer = checkpointer
     app.state.graph = graph
+    # One permit per open A2A stream: a stream pins a threadpool thread while it
+    # polls, so an unbounded number of idle streams would starve every sync route.
+    app.state.a2a_streams = threading.BoundedSemaphore(cfg.a2a.card.max_streams)
 
     def _install_toolsets(toolsets_cfg: ToolsetsConfig) -> ToolsetRegistry:
         """Build a registry and swap it in for new runs, keeping the old one intact.
@@ -192,28 +292,39 @@ def create_app(
 
     _install_toolsets(cfg.toolsets)
 
-    def _run_subgraph(agent: str, prompt: str, parent_cfg: dict) -> str:
-        thread = f"{parent_cfg.get('thread_id', 'main')}:sub:{uuid.uuid4().hex[:8]}"
-        sub_cfg = {"configurable": {**parent_cfg, "thread_id": thread}}
-        out = graph.invoke(
-            {
-                "messages": [HumanMessage(f"[dispatch as {agent}] {prompt}")],
-                "dispatch_depth": sub_cfg["configurable"].get("dispatch_depth", 0),
-            },
-            config=sub_cfg,
-        )
-        interrupts = out.get("__interrupt__") or []
-        if interrupts:
-            value = getattr(interrupts[0], "value", interrupts[0])
-            draft = value.get("draft") if isinstance(value, dict) else value
-            return (
-                f"dispatch stopped: the sub-agent needs approval (draft: {draft}); "
-                f"sub-thread {thread} is waiting and cannot be resumed from a dispatch"
-            )
-        if out.get("result"):
-            return out["result"]
-        messages = out.get("messages") or []
-        return messages[-1].content if messages else ""
+    subgraph_runner = make_subgraph_runner(graph)
+
+    def _a2a_delegate(arguments: dict) -> str:
+        """Call one allow-listed peer agent and return its task text (untrusted).
+
+        The peer's text is capped like any other A2A text: it lands in a tool
+        observation, so it must not be able to blow up the caller's prompt.
+        """
+        url = str(arguments.get("url") or "")
+        message = str(arguments.get("message") or "")
+        if not url or not message:
+            raise ValueError("a2a_delegate needs 'url' and 'message'")
+        # Re-check the allow-list here, not only in the tool: this is where the
+        # bearer token is attached, and the dispatcher keys on the tool name, so
+        # a colliding tool's approval must never become an unchecked delegation.
+        if not is_allowlisted(url, cfg.a2a.card.delegate_urls):
+            return f"delegation refused: {url} is not allow-listed"
+        skill = str(arguments.get("skill") or "") or None
+        token = os.environ.get(cfg.service.a2a_token_env) or ""
+        with A2aClient(url, token) as client:
+            task = client.send(message, skill=skill)
+            task = client.wait(str(task.get("id") or ""))
+        text = _task_text(task)
+        cap = cfg.a2a.card.max_text_chars
+        if len(text) > cap:
+            text = text[: max(0, cap - len(_TRUNCATED))] + _TRUNCATED
+        return text
+
+    def _approved_action(tool: str, arguments: dict) -> str:
+        """Execute one human-approved call: A2A delegation first, MCP otherwise."""
+        if tool == "a2a_delegate":
+            return _a2a_delegate(arguments)
+        return registry.execute_approved(tool, arguments)
 
     def _cfg(thread_id: str) -> dict:
         return {
@@ -223,9 +334,10 @@ def create_app(
                 "workspace": cfg.staff["ops"].workspace,
                 "mcp_tools": registry.tools(),
                 "mcp_registry": registry,
+                "approved_actions": _approved_action,
                 "toolset_tools": app.state.toolset_tools,
                 "skills": skills,
-                "dispatch_runner": _run_subgraph,
+                "dispatch_runner": subgraph_runner,
                 "dispatch_depth": 0,
             }
         }
@@ -282,6 +394,57 @@ def create_app(
     @app.get("/health")
     def health():
         return {"status": "ok", "staff": sorted(cfg.staff)}
+
+    @app.get("/.well-known/agent-card.json")
+    def agent_card_endpoint(response: Response) -> dict:
+        """The public Agent Card - discovery metadata only, never a secret."""
+        response.headers["Cache-Control"] = "no-store"
+        return agent_card(cfg.a2a.card)
+
+    @app.post("/a2a", dependencies=[Depends(require_a2a_token)])
+    def a2a_endpoint(request: Request, body: dict) -> dict:
+        """A2A JSON-RPC - the A2A token only, never the operator token."""
+
+        def dispatch(method: str, params: dict) -> dict:
+            return dispatch_rpc(method, params, store=store, pool=pool, cfg=cfg)
+
+        return handle_rpc(body, dispatch, version=request.headers.get("A2A-Version"))
+
+    @app.post("/a2a/stream", dependencies=[Depends(require_a2a_token)])
+    def a2a_stream_endpoint(request: Request, body: dict) -> Response:
+        """A2A streaming JSON-RPC over SSE - the A2A token only, never the operator token.
+
+        Each stream holds one of ``a2a.card.max_streams`` permits for its whole
+        life. A request that finds none free is refused with HTTP 429 instead of
+        queueing on the shared threadpool; the permit is released when the
+        stream finishes, errors or the client disconnects.
+        """
+        streams: threading.BoundedSemaphore = request.app.state.a2a_streams
+        if not streams.acquire(blocking=False):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "too many concurrent A2A streams"},
+                headers={"Retry-After": "1"},
+            )
+
+        def dispatch(method: str, params: dict) -> Iterator[str]:
+            return dispatch_stream_rpc(method, params, store=store, pool=pool, cfg=cfg)
+
+        frames = handle_rpc_stream(
+            body, dispatch, version=request.headers.get("A2A-Version")
+        )
+
+        def _releasing() -> Iterator[str]:
+            try:
+                yield from frames
+            finally:
+                streams.release()
+
+        return StreamingResponse(
+            _releasing(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
 
     def _request_path(request: Request) -> str:
         route = request.scope.get("route")
@@ -374,7 +537,10 @@ def create_app(
         if req.agent and req.agent != "supervisor" and req.agent in cfg.staff:
             entry_state["direct_agent"] = req.agent
         if req.mode == "sync":
-            out = graph.invoke(entry_state, config=_cfg(req.thread_id))
+            out = _invoke_as(
+                req.origin,
+                lambda: graph.invoke(entry_state, config=_cfg(req.thread_id)),
+            )
             response = _shape(req.thread_id, out)
             return JSONResponse(status_code=200, content=response)
         job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)
@@ -434,7 +600,18 @@ def create_app(
                 },
             )
         try:
-            out = graph.invoke(Command(resume=req.decision), config=_cfg(job.thread_id))
+            out = _invoke_as(
+                job.origin,
+                lambda: graph.invoke(Command(resume=req.decision), config=_cfg(job.thread_id)),
+                cancel_check=lambda: pool._is_cancelled_now(job_id),
+            )
+        except trust.JobCancelled:
+            pool._is_cancelled(job_id)  # consume the in-memory marker
+            try:
+                store.set_status(job_id, JobStatus.cancelled)
+            except ValueError:
+                logger.info("job %s: cancelled transition skipped after resume", job_id)
+            return {"job_id": job_id, "status": "cancelled"}
         except Exception as exc:
             logger.exception("job %s failed while resuming", job_id)
             path = pool._result_path(job_id)
@@ -465,7 +642,33 @@ def create_app(
     @app.post("/resume", dependencies=[Depends(require_token)])
     def resume(req: ResumeRequest):
         logger.info("resume thread_id=%s", req.thread_id)
-        out = graph.invoke(Command(resume=req.decision), config=_cfg(req.thread_id))
+        # The resumed work belongs to the parked job, which is not necessarily
+        # the thread's newest row: derive the origin ceiling and cancel target
+        # from it, falling back to the latest job when nothing is parked.
+        parked = [
+            job
+            for job in store.list(status=JobStatus.awaiting_approval)
+            if job.thread_id == req.thread_id
+        ]
+        target = parked[-1] if parked else store.latest_for_thread(req.thread_id)
+        try:
+            out = _invoke_as(
+                target.origin if target is not None else "",
+                lambda: graph.invoke(Command(resume=req.decision), config=_cfg(req.thread_id)),
+                cancel_check=(
+                    (lambda: pool._is_cancelled_now(target.id))
+                    if target is not None
+                    else None
+                ),
+            )
+        except trust.JobCancelled:
+            if target is not None:
+                pool._is_cancelled(target.id)  # consume the in-memory marker
+                try:
+                    store.set_status(target.id, JobStatus.cancelled)
+                except ValueError:
+                    logger.info("job %s: cancelled transition skipped after resume", target.id)
+            return _shape(req.thread_id, {"result": "cancelled"})
         return _shape(req.thread_id, out)
 
     return app

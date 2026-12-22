@@ -7,6 +7,7 @@ from langchain_core.tools import BaseTool
 
 from ..approval_protocol import ApprovalRequired
 from ..permissions import PermissionDenied
+from ..trust import ensure_active
 
 logger = logging.getLogger("staffd.tool_loop")
 
@@ -141,6 +142,7 @@ def run_tool_loop(
         if reason is not None:
             text = f"invalid tool call: {reason}"
             return {"result": text, "messages": [AIMessage(text)]}
+        ensure_active()
         tool_ran = True
         try:
             observation = tools[name].invoke(args)

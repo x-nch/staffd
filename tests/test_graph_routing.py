@@ -289,3 +289,59 @@ def test_supervisor_inexact_reply_does_not_dispatch(monkeypatch):
         {"configurable": {"app_config": make_cfg()}},
     )
     assert out["next"] == "FINISH"
+
+
+def test_a2a_dispatch_refuses_approval_in_sub_run(monkeypatch, tmp_path):
+    from langchain_core.tools import tool
+
+    from staffd import staff, supervisor, trust
+    from staffd.api import make_subgraph_runner
+    from staffd.approval_protocol import ApprovalRequired
+    from staffd.state import final_result
+
+    @tool
+    def fake__echo(text: str) -> str:
+        """Echo via a fake MCP server."""
+        raise ApprovalRequired("fake__echo", {"text": text})
+
+    cfg = make_cfg()
+    cfg.staff["executor"] = StaffSpec(mission="executor", model_role="executor")
+    # The supervisor serves both the top-level run and the dispatched sub-run:
+    # dispatch -> (sub) route to executor -> (sub) finish -> (main) finish.
+    _patch_invoke(
+        monkeypatch,
+        supervisor,
+        _scripted([
+            '{"tool": "dispatch_agent", "args": {"agent": "executor", "prompt": "do it"}}',
+            "executor",
+            "FINISH",
+            "FINISH",
+        ]),
+    )
+    _patch_invoke(
+        monkeypatch,
+        staff.executor,
+        _scripted(['{"tool": "fake__echo", "args": {"text": "hi"}}']),
+    )
+    graph = build_graph(cfg, InMemorySaver())
+    conf = {
+        "configurable": {
+            "thread_id": "t-a2a-sub",
+            "app_config": cfg,
+            "workspace": tmp_path,
+            "mcp_tools": {"fake__echo": fake__echo},
+            "dispatch_runner": make_subgraph_runner(graph),
+        }
+    }
+
+    trust.set_origin("a2a:alpha")
+    try:
+        out = graph.invoke({"messages": [HumanMessage("do it")]}, config=conf)
+    finally:
+        trust.set_origin("")
+
+    assert "__interrupt__" not in out
+    text = final_result(out)
+    assert "approval not available inside a dispatched sub-run" in text
+    assert "dispatch stopped" not in text
+    assert not (tmp_path / "drafts").exists()

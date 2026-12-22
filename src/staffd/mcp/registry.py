@@ -21,6 +21,7 @@ from pydantic import PrivateAttr
 
 from ..approval_protocol import ApprovalRequired
 from ..config import McpServerSpec
+from ..trust import ensure_mcp_allowed
 from .client import McpClient, McpError
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,7 @@ class _McpTool(BaseTool):
         return self._client.call_tool(self._tool_name, arguments)
 
     def _run(self, **kwargs: Any) -> str:
+        ensure_mcp_allowed(self.name)
         if self._tool_class is ToolClass.approval:
             raise ApprovalRequired(self.name, kwargs)
         return self._client.call_tool(self._tool_name, kwargs)
@@ -157,6 +159,7 @@ class McpRegistry:
 
     def execute_approved(self, tool_name: str, arguments: dict) -> str:
         """Execute an approval-classified tool after a human approved this exact call."""
+        ensure_mcp_allowed(tool_name)
         descriptor = self._tools.get(tool_name)
         if descriptor is None:
             raise McpError(f"unknown MCP tool: {tool_name}")

@@ -7,7 +7,8 @@ from ..config import AppConfig
 from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import rag_query, web_search
-from ..approvals import pending_from_tool_loop
+from .. import trust
+from ..approvals import SUBAGENT_APPROVAL_REFUSED, pending_from_tool_loop
 from .tool_loop import run_tool_loop
 
 logger = logging.getLogger(__name__)
@@ -78,4 +79,6 @@ def researcher_node(state: StaffState, config: RunnableConfig) -> dict:
     out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
     pending = pending_from_tool_loop(out)
     out.pop("approval", None)
+    if pending and trust.is_a2a() and trust.in_subagent():
+        return {**out, "result": SUBAGENT_APPROVAL_REFUSED}
     return {**out, "pending_approval": pending} if pending else out

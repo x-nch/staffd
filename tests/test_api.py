@@ -183,38 +183,6 @@ def test_chat_qwen_backend_uses_assistant_node(monkeypatch, tmp_path):
     assert any(m["role"] == "assistant" and m["content"] == "hi from qwen" for m in msgs)
 
 
-def test_chat_ephemeral_is_not_persisted(monkeypatch, tmp_path):
-    from langgraph.checkpoint.sqlite import SqliteSaver
-
-    from staffd import staff
-
-    _patch_invoke(monkeypatch, staff.assistant, _scripted(["hi eph"]))
-    with SqliteSaver.from_conn_string(str(tmp_path / "cp.db")) as saver:
-        app = create_app(config_dir=_config_dir(tmp_path), checkpointer=saver)
-        client = TestClient(app)
-
-        r = client.post("/chat", json={
-            "thread_id": "eph-1", "message": "hello", "agent": "qwen",
-            "mode": "sync", "ephemeral": True,
-        })
-
-        assert r.status_code == 200
-        assert r.json()["result"] == "hi eph"
-        assert r.json()["ephemeral"] is True
-        # the checkpointer never saw the turn
-        assert client.get("/threads/eph-1/messages").json()["messages"] == []
-
-
-def test_chat_ephemeral_is_sync_only(tmp_path):
-    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
-    client = TestClient(app)
-    r = client.post("/chat", json={
-        "thread_id": "eph-2", "message": "hello", "ephemeral": True,
-    })
-    assert r.status_code == 400
-    assert "sync-only" in r.json()["detail"]
-
-
 def test_run_interrupts_then_resume_marks_draft_approved(monkeypatch, tmp_path):
     monkeypatch.setattr(
         "staffd.api.build_graph",

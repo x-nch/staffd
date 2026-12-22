@@ -4,7 +4,6 @@ default_role: ops
 chat_models:
   qwen: supervisor
   ornith: supervisor-local
-  abliterated: chat-abliterated
 roles:
   supervisor:
     provider: llm-stack
@@ -22,16 +21,6 @@ roles:
     fallback: null
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
-  # Uncensored chat-only backend: llm-stack serves the abliterated Qwen2.5-7B
-  # as "security". Reachable only through chat_models - never a staff role.
-  chat-abliterated:
-    provider: llm-stack
-    model: security
-    base_url: http://127.0.0.1:8765
-    api_key_env: null
-    fallback: null
-    capabilities: {native_tools: false, context_limit: 8192, max_prompt_chars: 8000}
-    requires: {min_context: 4096}
   ops:
     provider: llm-stack
     model: ornith

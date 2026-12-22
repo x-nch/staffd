@@ -218,7 +218,6 @@ class ChatRequest(BaseModel):
     agent: str = "supervisor"   # staff role, or "opencode:<allow-listed agent>"
     mode: str = "background"
     style: str | None = None   # ephemeral model instruction (e.g. voice style)
-    ephemeral: bool = False    # run without a checkpointer: nothing is persisted
 
 
 def _message_role(message) -> str:
@@ -259,10 +258,6 @@ def create_app(
         checkpointer = stack.enter_context(SqliteSaver.from_conn_string(str(db)))
 
     graph = build_graph(cfg, checkpointer)
-    # Ephemeral chat runs on a checkpoint-free twin of the graph: nothing it
-    # does is written to the thread store, and there is nothing to resume.
-    ephemeral_graph = build_graph(cfg, None)
-    ephemeral_runner = make_subgraph_runner(ephemeral_graph)
     store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
     registry = McpRegistry(cfg.mcp.servers)
     mcp_enabled = any(spec.enabled for spec in cfg.mcp.servers)
@@ -642,11 +637,7 @@ def create_app(
     @app.post("/chat", dependencies=[Depends(require_token)])
     def chat(req: ChatRequest):
         """One chat turn. Staff backends run through the graph like /run;
-        ``opencode:<agent>`` runs that opencode agent inline (sync only).
-
-        ``ephemeral`` runs on a checkpoint-free graph: the turn is answered but
-        nothing is persisted, so it can never be resumed or approved later.
-        """
+        ``opencode:<agent>`` runs that opencode agent inline (sync only)."""
         if req.agent.startswith("opencode:"):
             name = req.agent.split(":", 1)[1]
             if req.mode != "sync":
@@ -660,22 +651,6 @@ def create_app(
             except OpencodeDenied as exc:
                 return JSONResponse(status_code=400, content={"detail": str(exc)})
             return {"thread_id": req.thread_id, "backend": req.agent, "reply": reply}
-        if req.ephemeral:
-            if req.mode != "sync":
-                return JSONResponse(
-                    status_code=400,
-                    content={"detail": "ephemeral chats are sync-only"},
-                )
-            run_req = RunRequest(
-                thread_id=req.thread_id, message=req.message, agent=req.agent,
-                style=req.style,
-            )
-            conf = _cfg(req.thread_id)
-            conf["configurable"]["dispatch_runner"] = ephemeral_runner
-            out = _invoke_as(
-                "", lambda: ephemeral_graph.invoke(_entry_state(run_req), config=conf)
-            )
-            return {**_shape(req.thread_id, out), "ephemeral": True}
         run_req = RunRequest(
             thread_id=req.thread_id,
             message=req.message,

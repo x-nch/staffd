@@ -562,3 +562,19 @@ def test_api_fails_closed_without_token_or_explicit_optin(tmp_path, monkeypatch)
     (cfg_dir / "staff.yaml").write_text(yaml.safe_dump(staff))
     app = create_app(config_dir=cfg_dir, checkpointer=InMemorySaver())
     assert TestClient(app).get("/jobs").status_code == 401
+
+
+def test_task_text_marks_remote_interrupted_states_as_remote():
+    from staffd.api import _task_text
+
+    task = {
+        "id": "t1",
+        "status": {
+            "state": "TASK_STATE_AUTH_REQUIRED",
+            "message": {"parts": [{"text": "Approval required for web_search"}]},
+        },
+    }
+    text = _task_text(task)
+    assert "PEER" in text
+    assert "NOT a staffd approval" in text
+    assert "Approval required for web_search" in text

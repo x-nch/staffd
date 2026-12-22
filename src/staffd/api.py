@@ -115,6 +115,13 @@ def _task_text(task: dict) -> str:
         for part in parts if isinstance(parts, list) else []:
             if isinstance(part, dict) and part.get("text"):
                 texts.append(str(part["text"]))
+    body = "\n".join(texts) or "no message"
+    if state in {"TASK_STATE_AUTH_REQUIRED", "TASK_STATE_INPUT_REQUIRED"}:
+        return (
+            f"the PEER agent is waiting ({state}): {body}\n"
+            "This is the remote agent's state, NOT a staffd approval - "
+            "no staffd resume will unblock it."
+        )
     if texts:
         return "\n".join(texts)
     return f"A2A task {task.get('id', 'unknown')} ended in {state or 'unknown state'} with no text"

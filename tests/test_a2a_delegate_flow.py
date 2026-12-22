@@ -33,7 +33,7 @@ from staffd.config import (
 from staffd.staff.tool_loop import parse_tool_call
 
 A2A_TOKEN = "a2a-secret"
-PEER = "http://test"  # TestClient's URL origin; /a2a is the peer endpoint
+PEER = "https://test"  # peer origin (https; TestClient routes any scheme); /a2a is the endpoint
 PEER_ENDPOINT = f"{PEER}/a2a"
 
 
@@ -67,6 +67,9 @@ def _config_dir(
         "card": {
             "delegate_urls": list(delegate_urls),
             "max_text_chars": max_text_chars,
+            # the outbound credential is separate from the inbound A2A token;
+            # the self-call peer accepts this value because it IS this app.
+            "delegate_tokens": {PEER: "PEER_OUTBOUND_TOKEN"},
         }
     }
     (dst / "staff.yaml").write_text(yaml.safe_dump(staff))
@@ -75,6 +78,7 @@ def _config_dir(
 
 def _app(tmp_path, monkeypatch, **kwargs):
     monkeypatch.setenv("STAFFD_A2A_TOKEN", A2A_TOKEN)
+    monkeypatch.setenv("PEER_OUTBOUND_TOKEN", A2A_TOKEN)
     return create_app(config_dir=_config_dir(tmp_path, **kwargs), checkpointer=InMemorySaver())
 
 

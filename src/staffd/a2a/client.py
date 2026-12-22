@@ -34,6 +34,7 @@ STOP_STATES = frozenset(
         "TASK_STATE_CANCELED",
         "TASK_STATE_REJECTED",
         "TASK_STATE_AUTH_REQUIRED",
+        "TASK_STATE_INPUT_REQUIRED",
     }
 )
 
@@ -60,7 +61,9 @@ class A2aClient:
     ) -> None:
         self._url = url
         self._token = token
-        self._http = client if client is not None else httpx.Client(timeout=timeout)
+        self._http = client if client is not None else httpx.Client(
+            timeout=timeout, follow_redirects=False
+        )
         self._owns_http = client is None
         self._next_id = 0
         self._client_id = "staffd"

@@ -207,3 +207,35 @@ def test_transport_error_raises_client_error():
 
     with pytest.raises(A2aClientError, match="connection refused"):
         _client(handler).send("hi")
+
+
+def test_wait_stops_on_input_required():
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"task": {
+            "id": "t1", "status": {"state": "TASK_STATE_INPUT_REQUIRED"}}}})
+
+    client = A2aClient("http://a2a.test/a2a", "tok",
+                       client=httpx.Client(transport=httpx.MockTransport(handler)))
+    task = client.wait("t1", poll_s=0.01, max_wait_s=5)
+    assert task["status"]["state"] == "TASK_STATE_INPUT_REQUIRED"
+    assert len(calls) == 1          # stopped immediately, did not poll to the deadline
+
+
+def test_client_does_not_follow_redirects():
+    import pytest
+    from staffd.a2a.client import A2aClientError
+
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        return httpx.Response(302, headers={"Location": "http://evil.test/x"})
+
+    client = A2aClient("http://a2a.test/a2a", "tok",
+                       client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(A2aClientError):
+        client.send("hi")
+    assert len(seen) == 1          # the redirect was never followed

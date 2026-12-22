@@ -1,4 +1,5 @@
 import json
+import secrets
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +50,10 @@ def pending_from_tool_loop(out: dict) -> dict | None:
         return None
     tool = approval["tool"]
     return {
-        "slug": f"mcp-{tool.replace('__', '-')}-{datetime.now():%Y%m%d-%H%M%S}",
+        "slug": (
+            f"mcp-{tool.replace('__', '-')}-{datetime.now():%Y%m%d-%H%M%S}"
+            f"-{secrets.token_hex(3)}"
+        ),
         "action": f"MCP tool {tool}",
         "target": tool.split("__")[0],
         "body": json.dumps(approval["arguments"], indent=2, sort_keys=True),

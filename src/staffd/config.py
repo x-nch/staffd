@@ -101,6 +101,9 @@ class A2aConfig(BaseModel):
     max_streams: int = Field(default=8, ge=1)
     streaming: bool = True
     delegate_urls: list[str] = Field(default_factory=list)
+    # origin -> env var holding THAT peer's token. Never falls back to the
+    # inbound A2A token: that credential authenticates callers to staffd.
+    delegate_tokens: dict[str, str] = Field(default_factory=dict)
 
 
 class A2aPolicy(BaseModel):

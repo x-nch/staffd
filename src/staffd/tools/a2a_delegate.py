@@ -25,9 +25,14 @@ def url_origin(url: str) -> tuple[str, str, int] | None:
     if not parts.scheme or not parts.hostname:
         return None
     scheme = parts.scheme.lower()
+    host = parts.hostname.lower()
+    if scheme not in {"http", "https"}:
+        return None
+    if scheme == "http" and host not in {"127.0.0.1", "localhost", "::1"}:
+        return None  # cleartext only on loopback; peers must use https
     if port is None:
         port = _DEFAULT_PORTS.get(scheme, 0)
-    return scheme, parts.hostname.lower(), port
+    return scheme, host, port
 
 
 def is_allowlisted(url: str, allowed_urls: list[str]) -> bool:

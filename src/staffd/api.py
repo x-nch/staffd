@@ -36,7 +36,7 @@ from .scheduler import Scheduler
 from .state import final_result
 from .skills import discover_skills
 from .tools import fleet, shell, workspace
-from .tools.a2a_delegate import is_allowlisted
+from .tools.a2a_delegate import is_allowlisted, url_origin
 from .toolsets import ToolsetError, ToolsetRegistry
 from .worker import WorkerPool
 
@@ -310,7 +310,20 @@ def create_app(
         if not is_allowlisted(url, cfg.a2a.card.delegate_urls):
             return f"delegation refused: {url} is not allow-listed"
         skill = str(arguments.get("skill") or "") or None
-        token = os.environ.get(cfg.service.a2a_token_env) or ""
+        origin = url_origin(url)
+        token_env = next(
+            (
+                env
+                for candidate, env in cfg.a2a.card.delegate_tokens.items()
+                if url_origin(candidate) == origin
+            ),
+            None,
+        )
+        token = os.environ.get(token_env) if token_env else None
+        if not token:
+            # Never fall back to the inbound A2A token: it authenticates
+            # callers TO staffd and must not be handed to a peer.
+            return f"delegation refused: no outbound token configured for {url}"
         with A2aClient(url, token) as client:
             task = client.send(message, skill=skill)
             task = client.wait(str(task.get("id") or ""))

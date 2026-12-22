@@ -199,3 +199,10 @@ def test_rejected_tool_never_runs_approved_actions(tmp_path):
 
     assert executor.calls == []
     assert out["result"] == "rejected: MCP tool fake__echo"
+
+
+def test_pending_slugs_are_unique_within_the_same_second():
+    from staffd.approvals import pending_from_tool_loop
+
+    out = {"approval": {"tool": "fake__echo", "arguments": {"text": "hi"}}, "messages": []}
+    assert pending_from_tool_loop(out)["slug"] != pending_from_tool_loop(out)["slug"]

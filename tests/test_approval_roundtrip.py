@@ -91,7 +91,8 @@ def test_approved_tool_executes_exactly_once(tmp_path):
     app.invoke(_pending_tool(), config=cfg)
     out = app.invoke(Command(resume="yes"), config=cfg)
     assert reg.calls == [("fake__echo", {"text": "hi"})]
-    assert out["result"] == "approved: MCP tool fake__echo"
+    assert out["result"].startswith("approved: MCP tool fake__echo")
+    assert "executed-output" in out["result"]   # the tool/peer answer is surfaced
     assert any("executed-output" in m.content for m in out.get("messages", []))
     assert "Status: approved" in (tmp_path / "drafts/mcp-fake-echo-1.md").read_text()
 

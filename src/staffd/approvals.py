@@ -113,7 +113,9 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
             }
         return {
             "pending_approval": None,
-            "result": f"approved: {pending['action']}",
+            # Surface the executed tool's answer (e.g. a peer agent's reply)
+            # in the job result, not only in the graph messages.
+            "result": f"approved: {pending['action']}\n\n{output}",
             "messages": [AIMessage(f"Tool result ({tool}): {output}")],
         }
     mark_draft(path, "rejected")

@@ -29,6 +29,9 @@ staff:
     mission: 'Critique work read-only: diffs, files, test output; verdict APPROVE
       or CHANGES NEEDED.'
     model_role: reviewer
+  planner:
+    mission: Decompose ambiguous or multi-step requests into an ordered staff-assigned plan.
+    model_role: planner
   post-ideator:
     mission: Turn the latest progress digest into three post ideas in ~/to-post.
     model_role: post-ideator

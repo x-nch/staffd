@@ -14,11 +14,13 @@ from .tools.skills import load_skill_tool
 
 logger = logging.getLogger("staffd.supervisor")
 
-ROSTER = ("ops", "researcher", "drafter", "executor", "reviewer")
+ROSTER = ("ops", "researcher", "drafter", "executor", "reviewer", "planner")
 
 PROMPT = (
     "You are the supervisor of a staff of agents. Choose which staff member handles the user's request: "
     f"{ROSTER}. Reply with exactly one staff name, or FINISH if the work is done. "
+    "If the request is ambiguous, multi-step, or needs decomposition, choose planner "
+    "first; then dispatch each step it names. "
     'You can load a skill with {"tool": "load_skill", "args": {"name": "<skill>"}}. '
     'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}. '
     "After a dispatch the result arrives as a Tool result message: keep going with it. "

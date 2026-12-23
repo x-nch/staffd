@@ -4,7 +4,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from .config import AppConfig
 from .approvals import approval_node
-from .staff import assistant, drafter, executor, ops, post_ideator, researcher, reviewer
+from .staff import assistant, drafter, executor, ops, planner, post_ideator, researcher, reviewer
 from .state import StaffState
 from .supervisor import supervisor_node
 
@@ -25,10 +25,11 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
     g.add_node("drafter", drafter.drafter_node)
     g.add_node("executor", executor.executor_node)
     g.add_node("reviewer", reviewer.reviewer_node)
+    g.add_node("planner", planner.planner_node)
     g.add_node("approval", approval_node)
     g.add_node("post-ideator", post_ideator.post_ideator_node)
     g.add_node("assistant", assistant.assistant_node)
-    nodes = {name: name for name in ("supervisor", "ops", "researcher", "drafter", "executor", "reviewer", "post-ideator")}
+    nodes = {name: name for name in ("supervisor", "ops", "researcher", "drafter", "executor", "reviewer", "planner", "post-ideator")}
     entry_nodes = {**nodes, "assistant": "assistant"}
 
     def entry(state: StaffState) -> str:
@@ -45,10 +46,11 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
             "drafter": "drafter",
             "executor": "executor",
             "reviewer": "reviewer",
+            "planner": "planner",
             "FINISH": END,
         },
     )
-    for name in ("ops", "researcher", "drafter", "executor", "reviewer", "post-ideator"):
+    for name in ("ops", "researcher", "drafter", "executor", "reviewer", "planner", "post-ideator"):
         g.add_conditional_edges(
             name, route_staff, {"approval": "approval", "supervisor": "supervisor"}
         )

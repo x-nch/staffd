@@ -68,6 +68,17 @@ roles:
     - ls *
     write_roots: []
     external: []
+  planner:
+    shell_allow:
+    - ls ~/.xnch/chief-of-staff*
+    - cat ~/.xnch/chief-of-staff/tasks.md
+    - cat ~/.xnch/chief-of-staff/commitments.md
+    - cat ~/.xnch/chief-of-staff/inbox.md
+    - git status*
+    - git log --oneline*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    external: []
   post-ideator:
     shell_allow:
     - ls -t /Users/xnch/to-post*

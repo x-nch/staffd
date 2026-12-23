@@ -84,6 +84,30 @@ def test_supervisor_routes_to_researcher_then_finishes(monkeypatch):
     assert "LangGraph" in out["result"]
 
 
+def test_supervisor_routes_to_planner_then_executor_then_finishes(monkeypatch):
+    from staffd import staff, supervisor
+
+    cfg = make_cfg()
+    sup_model = _scripted(["planner", "executor", "FINISH"])
+    planner_model = _scripted(["1. executor: list the staff module files"])
+    executor_model = _scripted(["listed: planner.py is present"])
+    _patch_invoke(monkeypatch, supervisor, sup_model)
+    _patch_invoke(monkeypatch, staff.planner, planner_model)
+    _patch_invoke(monkeypatch, staff.executor, executor_model)
+    graph = build_graph(cfg, InMemorySaver())
+    out = graph.invoke(
+        {"messages": [HumanMessage("plan and do it")]},
+        config={"configurable": {"thread_id": "t-plan", "app_config": cfg}},
+    )
+    assert "planner.py is present" in out["result"]
+    plan_seen = any(
+        "executor: list the staff module files" in m.content
+        for m in out["messages"]
+        if isinstance(m, AIMessage)
+    )
+    assert plan_seen
+
+
 def test_supervisor_routes_to_drafter_then_finishes(monkeypatch):
     from staffd import staff, supervisor
 

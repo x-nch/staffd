@@ -80,3 +80,36 @@ def test_path_traversal_token_is_forbidden():
     policy = PermissionSet(shell_allow=["cat /var/log/*"])
     with pytest.raises(PermissionDenied):
         check_shell(policy, "cat /var/log/../../etc/shadow")
+
+
+@pytest.fixture(scope="module")
+def planner_policy():
+    return load_config(CONFIG_DIR).permissions.roles["planner"]
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "ls ~/.xnch/chief-of-staff",
+        "cat ~/.xnch/chief-of-staff/tasks.md",
+        "cat ~/.xnch/chief-of-staff/commitments.md",
+        "cat ~/.xnch/chief-of-staff/inbox.md",
+        "git status -sb",
+        "git log --oneline -5",
+    ],
+)
+def test_planner_config_allows_workspace_reads(planner_policy, cmd):
+    check_shell(planner_policy, cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rm -rf ~/.xnch",
+        "ssh node-b systemctl restart llm-stack",
+        "curl http://evil",
+    ],
+)
+def test_planner_config_denies_writes_and_fleet(planner_policy, cmd):
+    with pytest.raises(PermissionDenied):
+        check_shell(planner_policy, cmd)

@@ -203,3 +203,83 @@ def test_pull_report_surfaces_write_failure(mock_pentagi, monkeypatch):
     out = pentagi.pentagi_pull_report.invoke({"flow_id": 7, "slug": "x-nch.com"})
     assert "evidence write failed" in out
     assert "ssh: connect failed" in out
+
+
+def _fallback_handler(request: httpx.Request) -> httpx.Response:
+    """The report action only marks a task; the report text must be composed."""
+    if request.method == "PUT":
+        assert request.url.path == "/api/v1/flows/9"
+        assert json.loads(request.content) == {"action": "report"}
+        return httpx.Response(200, json={"message": "report task marked", "tasks": []})
+    if request.url.path == "/api/v1/flows/9":
+        return httpx.Response(
+            200, json={"id": 9, "status": "finished", "title": "recon x-nch.com"}
+        )
+    if request.url.path == "/api/v1/flows/9/tasks":
+        return httpx.Response(
+            200,
+            json={
+                "tasks": [
+                    {
+                        "id": 1,
+                        "status": "finished",
+                        "title": "Recon",
+                        "input": "scan x-nch.com",
+                        "result": "open port 443",
+                    }
+                ]
+            },
+        )
+    if request.url.path == "/api/v1/flows/9/tasks/1/subtasks":
+        return httpx.Response(
+            200, json=[{"id": 2, "status": "finished", "title": "nmap", "result": "443/tcp open"}]
+        )
+    return httpx.Response(404)
+
+
+def _record_writes(monkeypatch):
+    calls = []
+
+    def fake_run(argv, input=None, capture_output=None, text=None, timeout=None, check=False):
+        calls.append((argv, input))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr("staffd.tools.pentagi.subprocess.run", fake_run)
+    return calls
+
+
+def test_pull_report_composes_findings_when_report_text_is_missing(mock_pentagi, monkeypatch):
+    calls = _record_writes(monkeypatch)
+    mock_pentagi(_fallback_handler)
+
+    out = pentagi.pentagi_pull_report.invoke({"flow_id": 9, "slug": "x-nch.com"})
+
+    assert "saved evidence to node-b ~/recon/results/x-nch.com" in out
+    findings = calls[0][1]
+    assert "# PentAGI recon report - flow #9 recon x-nch.com" in findings
+    assert "Status: finished" in findings
+    assert "## Task #1 finished Recon" in findings
+    assert "open port 443" in findings
+    assert "### Subtask #2 finished nmap" in findings
+    assert "443/tcp open" in findings
+    raw = json.loads(calls[1][1])
+    assert raw["flow"]["id"] == 9
+    assert raw["tasks"][0]["id"] == 1
+    assert raw["subtasks"]["1"][0]["id"] == 2
+    assert "report task marked" not in calls[1][1]
+
+
+def test_pull_report_fallback_survives_unavailable_flow_dump(mock_pentagi, monkeypatch):
+    calls = _record_writes(monkeypatch)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            return httpx.Response(200, json={"message": "report queued"})
+        return httpx.Response(500)
+
+    mock_pentagi(handler)
+
+    out = pentagi.pentagi_pull_report.invoke({"flow_id": 9, "slug": "x-nch.com"})
+
+    assert "saved evidence" in out
+    assert "report queued" in calls[0][1]

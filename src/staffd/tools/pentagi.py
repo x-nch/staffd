@@ -192,6 +192,65 @@ def _write_evidence(remote_command: str, data: str, ssh_host: str) -> subprocess
     )
 
 
+_MAX_REPORT_TASKS = 20
+
+
+def _json_or_none(client: httpx.Client, path: str) -> object | None:
+    """Best-effort GET: None when the call fails or returns a non-JSON body."""
+    try:
+        resp = client.get(path)
+    except httpx.HTTPError:
+        return None
+    if resp.status_code >= 400:
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        return None
+
+
+def _items(payload: object, key: str) -> list[dict]:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict) and isinstance(payload.get(key), list):
+        return [item for item in payload[key] if isinstance(item, dict)]
+    return []
+
+
+def _entry_line(prefix: str, item: dict) -> str:
+    status = str(item.get("status") or "")
+    label = str(item.get("title") or item.get("name") or "")
+    return f"{prefix} #{item.get('id')} {status} {label}".rstrip()
+
+
+def _compose_findings(flow: object, tasks: list[dict], subtasks: dict[int, list[dict]]) -> str:
+    """Readable findings.md from the flow+tasks dump (the report text was absent)."""
+    lines: list[str] = ["# PentAGI recon report"]
+    if isinstance(flow, dict):
+        title = str(flow.get("title") or "")
+        lines[0] += f" - flow #{flow.get('id')}"
+        if title:
+            lines[0] += f" {title}"
+        lines.append(f"Status: {flow.get('status') or 'unknown'}")
+        if flow.get("input"):
+            lines += ["", "## Flow input", str(flow["input"])]
+    for task in tasks:
+        lines += ["", _entry_line("## Task", task)]
+        for key in ("input", "result"):
+            value = task.get(key)
+            if value:
+                lines += [f"{key.capitalize()}:", str(value)]
+        task_id = task.get("id")
+        if isinstance(task_id, int):
+            for sub in subtasks.get(task_id, []):
+                lines += ["", _entry_line("### Subtask", sub)]
+                for key in ("input", "result"):
+                    value = sub.get(key)
+                    if value:
+                        lines += [f"{key.capitalize()}:", str(value)]
+    return "\n".join(lines).strip() + "\n"
+
+
 @tool
 def pentagi_pull_report(flow_id: int, slug: str = "") -> str:
     """Fetch a flow's report and save it to the node-b evidence store (read-only on the target)."""
@@ -203,19 +262,39 @@ def pentagi_pull_report(flow_id: int, slug: str = "") -> str:
     try:
         with _client() as client:
             resp = client.put(f"/api/v1/flows/{flow_id}", json={"action": "report"})
+            problem = _failure(resp)
+            if problem:
+                return problem
+            try:
+                payload = resp.json()
+            except ValueError:
+                payload = {"report": resp.text}
+            report = payload.get("report") if isinstance(payload, dict) else None
+            raw: object = payload
+            if not isinstance(report, str) or not report.strip():
+                # The report action may only mark a report task, so compose the
+                # findings from the flow's own records instead of dumping JSON.
+                flow = _json_or_none(client, f"/api/v1/flows/{flow_id}")
+                tasks = _items(_json_or_none(client, f"/api/v1/flows/{flow_id}/tasks"), "tasks")
+                subtasks: dict[int, list[dict]] = {}
+                for task in tasks[:_MAX_REPORT_TASKS]:
+                    task_id = task.get("id")
+                    if not isinstance(task_id, int):
+                        continue
+                    found = _items(
+                        _json_or_none(client, f"/api/v1/flows/{flow_id}/tasks/{task_id}/subtasks"),
+                        "subtasks",
+                    )
+                    if found:
+                        subtasks[task_id] = found
+                raw = {"flow": flow, "tasks": tasks, "subtasks": subtasks}
+                report = _compose_findings(flow, tasks, subtasks)
+                if not tasks and not isinstance(flow, dict):
+                    # Nothing readable came back: keep the report response as evidence.
+                    report = json.dumps(payload, indent=2, sort_keys=True)
     except httpx.HTTPError as exc:
         return f"pentagi unavailable ({exc.__class__.__name__})"
-    problem = _failure(resp)
-    if problem:
-        return problem
-    try:
-        payload = resp.json()
-    except ValueError:
-        payload = {"report": resp.text}
-    report = payload.get("report") if isinstance(payload, dict) else None
-    if not isinstance(report, str) or not report.strip():
-        report = json.dumps(payload, indent=2, sort_keys=True)
-    raw = json.dumps(payload, indent=2, sort_keys=True)
+    raw_text = json.dumps(raw, indent=2, sort_keys=True)
     root = f"{cfg.evidence_root.rstrip('/')}/{name}"
     first = _write_evidence(
         f"mkdir -p {root}/raw && cat > {root}/findings.md", report, cfg.ssh_host
@@ -224,7 +303,7 @@ def pentagi_pull_report(flow_id: int, slug: str = "") -> str:
         detail = first.stderr.strip() or f"exit {first.returncode}"
         return f"evidence write failed ({detail}); report not persisted:\n{report}"
     second = _write_evidence(
-        f"cat > {root}/raw/flow-{flow_id}.json", raw, cfg.ssh_host
+        f"cat > {root}/raw/flow-{flow_id}.json", raw_text, cfg.ssh_host
     )
     if second.returncode != 0:
         detail = second.stderr.strip() or f"exit {second.returncode}"

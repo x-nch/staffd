@@ -61,7 +61,7 @@ def pentagi_list_flows(limit: int = 20) -> str:
     """List recent PentAGI flows (read-only): id, status, title."""
     try:
         with _client() as client:
-            resp = client.get("/api/v1/flows")
+            resp = client.get("/api/v1/flows/")
     except httpx.HTTPError as exc:
         return f"pentagi unavailable ({exc.__class__.__name__})"
     problem = _failure(resp)
@@ -135,7 +135,7 @@ def create_flow(arguments: dict) -> str:
     payload = {"input": _scoped_input(arguments), "provider": arguments["provider"]}
     try:
         with _client() as client:
-            resp = client.post("/api/v1/flows", json=payload)
+            resp = client.post("/api/v1/flows/", json=payload)
     except httpx.HTTPError as exc:
         return f"pentagi unavailable ({exc.__class__.__name__})"
     problem = _failure(resp)

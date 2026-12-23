@@ -41,7 +41,7 @@ def mock_pentagi(monkeypatch):
 
 def _flows_handler(request: httpx.Request) -> httpx.Response:
     assert request.headers["authorization"] == "Bearer test-token"
-    if request.url.path == "/api/v1/flows":
+    if request.url.path == "/api/v1/flows/":
         return httpx.Response(
             200,
             json=[
@@ -118,7 +118,7 @@ def test_create_flow_posts_scoped_input(mock_pentagi):
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
-        assert request.url.path == "/api/v1/flows"
+        assert request.url.path == "/api/v1/flows/"
         seen.update(json.loads(request.content))
         return httpx.Response(200, json={"id": 42, "status": "created", "title": "recon"})
 

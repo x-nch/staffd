@@ -32,6 +32,9 @@ staff:
   planner:
     mission: Decompose ambiguous or multi-step requests into an ordered staff-assigned plan.
     model_role: planner
+  recon:
+    mission: Drive PentAGI flows on registered targets, with approval on every launch.
+    model_role: recon
   post-ideator:
     mission: Turn the latest progress digest into three post ideas in ~/to-post.
     model_role: post-ideator

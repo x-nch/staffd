@@ -1,0 +1,11 @@
+toolsets:
+  pentagi:
+    python:
+      - staffd.tools.pentagi:pentagi_list_flows
+      - staffd.tools.pentagi:pentagi_get_flow
+      - staffd.tools.pentagi:pentagi_start_flow
+      - staffd.tools.pentagi:pentagi_stop_flow
+      - staffd.tools.pentagi:pentagi_pull_report
+agents:
+  roles:
+    recon: [pentagi]

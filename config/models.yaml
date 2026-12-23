@@ -69,6 +69,14 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
+  recon:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   # node-b llama-server (:8080) is not tunneled to the Mac, so it is not a
   # reachable endpoint from here. Add it back only once the tunnel exists:
   # e.g.

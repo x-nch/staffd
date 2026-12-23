@@ -79,6 +79,10 @@ roles:
     write_roots:
     - ~/.xnch/chief-of-staff/drafts
     external: []
+  recon:
+    shell_allow: []
+    write_roots: []
+    external: []
   post-ideator:
     shell_allow:
     - ls -t /Users/xnch/to-post*

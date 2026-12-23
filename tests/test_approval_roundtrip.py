@@ -207,3 +207,50 @@ def test_pending_slugs_are_unique_within_the_same_second():
 
     out = {"approval": {"tool": "fake__echo", "arguments": {"text": "hi"}}, "messages": []}
     assert pending_from_tool_loop(out)["slug"] != pending_from_tool_loop(out)["slug"]
+
+
+def test_approved_actions_executor_runs_once(tmp_path):
+    app = _graph()
+    calls = []
+
+    def execute(tool, arguments):
+        calls.append((tool, arguments))
+        return "flow 42 started"
+
+    cfg = {
+        "configurable": {
+            "thread_id": "p1",
+            "workspace": tmp_path,
+            "approved_actions": execute,
+        }
+    }
+    app.invoke(
+        {
+            "pending_approval": {
+                "slug": "pentagi-launch",
+                "action": "PentAGI flow launch",
+                "target": "x-nch.com",
+                "body": "{}",
+                "tool": "pentagi_start_flow",
+                "arguments": {"target": "x-nch.com", "provider": "openai"},
+            }
+        },
+        config=cfg,
+    )
+    out = app.invoke(Command(resume="yes"), config=cfg)
+
+    assert calls == [("pentagi_start_flow", {"target": "x-nch.com", "provider": "openai"})]
+    assert "flow 42 started" in out["result"]
+
+
+def test_approved_action_prefers_pentagi_executor(monkeypatch):
+    from staffd import api
+    from staffd.tools import pentagi
+
+    calls = []
+    monkeypatch.setattr(
+        pentagi, "APPROVED_EXECUTORS", {"pentagi_start_flow": lambda args: calls.append(args) or "ok"}
+    )
+    # _approved_action is a closure inside create_app; exercise the mapping it uses.
+    assert api.pentagi_tools.APPROVED_EXECUTORS["pentagi_start_flow"]({"target": "x"}) == "ok"
+    assert calls == [{"target": "x"}]

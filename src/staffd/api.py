@@ -45,6 +45,7 @@ from .scheduler import Scheduler
 from .state import final_result
 from .skills import discover_skills
 from .tools import fleet, shell, workspace
+from .tools import pentagi as pentagi_tools
 from .tools.a2a_delegate import is_allowlisted, url_origin
 from .tools.opencode_dispatch import (
     OpencodeDenied,
@@ -259,6 +260,7 @@ def create_app(
     fleet.configure_fleet(cfg.permissions.hosts)
     fleet.configure_permissions(cfg.permissions)
     configure_opencode(cfg.opencode.agents)
+    pentagi_tools.configure_pentagi(cfg.pentagi)
     skills = discover_skills(cfg.skills.dirs)
     setup_logging(cfg.staff["ops"].workspace / "state/logs/staffd.log")
 
@@ -400,9 +402,12 @@ def create_app(
         return text
 
     def _approved_action(tool: str, arguments: dict) -> str:
-        """Execute one human-approved call: A2A delegation first, MCP otherwise."""
+        """Execute one human-approved call: A2A, PentAGI toolsets, then MCP."""
         if tool == "a2a_delegate":
             return _a2a_delegate(arguments)
+        executor = pentagi_tools.APPROVED_EXECUTORS.get(tool)
+        if executor is not None:
+            return executor(arguments)
         return registry.execute_approved(tool, arguments)
 
     def _cfg(thread_id: str) -> dict:

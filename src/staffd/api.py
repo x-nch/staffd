@@ -29,7 +29,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from . import audio, metrics, trust
+from . import audio, metrics, traces, trust
 from .a2a.card import agent_card
 from .a2a.client import A2aClient
 from .a2a.rpc import dispatch as dispatch_rpc
@@ -270,6 +270,7 @@ def create_app(
 
     graph = build_graph(cfg, checkpointer)
     store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
+    traces.configure(cfg.staff["ops"].workspace / "state/jobs.db")
     registry = McpRegistry(cfg.mcp.servers)
     mcp_enabled = any(spec.enabled for spec in cfg.mcp.servers)
 
@@ -659,10 +660,11 @@ def create_app(
     def run(req: RunRequest):
         logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
         if req.mode == "sync":
-            out = _invoke_as(
-                req.origin,
-                lambda: graph.invoke(_entry_state(req), config=_cfg(req.thread_id)),
-            )
+            with traces.trace_job(f"api-{req.thread_id}"):
+                out = _invoke_as(
+                    req.origin,
+                    lambda: graph.invoke(_entry_state(req), config=_cfg(req.thread_id)),
+                )
             response = _shape(req.thread_id, out)
             return JSONResponse(status_code=200, content=response)
         job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)
@@ -917,11 +919,14 @@ def create_app(
                 },
             )
         try:
-            out = _invoke_as(
-                job.origin,
-                lambda: graph.invoke(Command(resume=req.decision), config=_cfg(job.thread_id)),
-                cancel_check=lambda: pool._is_cancelled_now(job_id),
-            )
+            with traces.trace_job(job.id):
+                out = _invoke_as(
+                    job.origin,
+                    lambda: graph.invoke(
+                        Command(resume=req.decision), config=_cfg(job.thread_id)
+                    ),
+                    cancel_check=lambda: pool._is_cancelled_now(job_id),
+                )
         except trust.JobCancelled:
             pool._is_cancelled(job_id)  # consume the in-memory marker
             try:
@@ -969,15 +974,18 @@ def create_app(
         ]
         target = parked[-1] if parked else store.latest_for_thread(req.thread_id)
         try:
-            out = _invoke_as(
-                target.origin if target is not None else "",
-                lambda: graph.invoke(Command(resume=req.decision), config=_cfg(req.thread_id)),
-                cancel_check=(
-                    (lambda: pool._is_cancelled_now(target.id))
-                    if target is not None
-                    else None
-                ),
-            )
+            with traces.trace_job(f"api-{req.thread_id}"):
+                out = _invoke_as(
+                    target.origin if target is not None else "",
+                    lambda: graph.invoke(
+                        Command(resume=req.decision), config=_cfg(req.thread_id)
+                    ),
+                    cancel_check=(
+                        (lambda: pool._is_cancelled_now(target.id))
+                        if target is not None
+                        else None
+                    ),
+                )
         except trust.JobCancelled:
             if target is not None:
                 pool._is_cancelled(target.id)  # consume the in-memory marker

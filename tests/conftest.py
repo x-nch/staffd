@@ -21,3 +21,13 @@ def _no_live_tokens(monkeypatch):
     """Tests must not inherit the operator's real API tokens from the shell."""
     monkeypatch.delenv("STAFFD_API_TOKEN", raising=False)
     monkeypatch.delenv("STAFFD_A2A_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _trace_store(tmp_path):
+    """Give every test a private trace store; never the real state/jobs.db."""
+    from staffd import traces
+
+    traces.configure(tmp_path / "traces.db")
+    yield
+    traces.configure(None)

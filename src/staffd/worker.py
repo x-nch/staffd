@@ -9,7 +9,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage
 
-from . import metrics, trust
+from . import metrics, traces, trust
 from .jobs import Job, JobStatus, JobStore
 from .state import final_result
 
@@ -251,9 +251,11 @@ class WorkerPool:
         previous = trust.current_origin()
         trust.set_origin(job.origin or "")
         token = trust.set_cancel_check(lambda: self._is_cancelled_now(job.id))
+        trace_token = traces.set_job(job.id)
         try:
             return self.graph.invoke(state, config=config)
         finally:
+            traces.reset_job(trace_token)
             trust.reset_cancel_check(token)
             trust.set_origin(previous)
 

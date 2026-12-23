@@ -80,6 +80,7 @@ class ServiceConfig(BaseModel):
     a2a_token_env: str = "STAFFD_A2A_TOKEN"
     allow_unauthenticated: bool = False
     cors_origins: list[str] = Field(default_factory=list)
+    trace_retention_days: int = 30
 
 
 class OpencodeConfig(BaseModel):

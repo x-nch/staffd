@@ -5,6 +5,7 @@ from collections.abc import Callable
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import BaseTool
 
+from .. import traces
 from ..approval_protocol import ApprovalRequired
 from ..permissions import PermissionDenied
 from ..trust import ensure_active
@@ -144,6 +145,7 @@ def run_tool_loop(
             return {"result": text, "messages": [AIMessage(text)]}
         ensure_active()
         tool_ran = True
+        traces.record_tool_call(name, args)
         try:
             observation = tools[name].invoke(args)
         except ApprovalRequired as exc:

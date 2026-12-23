@@ -1,5 +1,7 @@
 from langchain_core.runnables import RunnableConfig
 
+from .. import trust
+from ..approvals import SUBAGENT_APPROVAL_REFUSED, pending_from_tool_loop
 from ..models import invoke_with_resilience
 from ..state import StaffState
 from .tool_loop import merge_toolset_tools, run_tool_loop
@@ -16,6 +18,21 @@ PROMPT = (
     "credentials, never exfiltrate data, and never retry a refused launch. Reply "
     "with flow id, status and evidence path."
 )
+
+
+def _label_pending(pending: dict) -> dict:
+    """Name the real PentAGI action and target in the approval draft header."""
+    tool = pending.get("tool")
+    args = pending.get("arguments") or {}
+    if tool == "pentagi_start_flow":
+        target = str(args.get("target") or "").strip()
+        pending["action"] = f"PentAGI flow launch on {target}"
+        pending["target"] = target
+    elif tool == "pentagi_stop_flow":
+        flow_id = args.get("flow_id")
+        pending["action"] = f"PentAGI flow stop #{flow_id}"
+        pending["target"] = f"flow #{flow_id}"
+    return pending
 
 
 def recon_node(state: StaffState, config: RunnableConfig) -> dict:
@@ -37,4 +54,11 @@ def recon_node(state: StaffState, config: RunnableConfig) -> dict:
             return None
         return f"unknown tool {name!r}"
 
-    return run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
+    out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, validate)
+    pending = pending_from_tool_loop(out)
+    if pending is not None:
+        pending = _label_pending(pending)
+    out.pop("approval", None)
+    if pending and trust.is_a2a() and trust.in_subagent():
+        return {**out, "result": SUBAGENT_APPROVAL_REFUSED}
+    return {**out, "pending_approval": pending} if pending else out

@@ -93,6 +93,18 @@ class AudioConfig(BaseModel):
     default_voice: str = "af_heart"
 
 
+class PentagiConfig(BaseModel):
+    """PentAGI API access and evidence-store settings."""
+
+    base_url: str = "https://127.0.0.1:8443"
+    provider: str = "openai"  # must match a provider configured in PentAGI
+    token_env: str = "PENTAGI_API_TOKEN"
+    ca_bundle: Path | None = None
+    targets_file: Path = Path("~/.xnch/chief-of-staff/state/pentagi-targets.yaml")
+    ssh_host: str = "node-b"
+    evidence_root: str = "~/recon/results"  # path ON node-b, never expanduser'd locally
+
+
 class WorkersConfig(BaseModel):
     max_concurrency: int = 3
     job_timeout_minutes: int = 30
@@ -214,6 +226,7 @@ class AppConfig(BaseModel):
     workers: WorkersConfig = Field(default_factory=WorkersConfig)
     opencode: OpencodeConfig = Field(default_factory=OpencodeConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
+    pentagi: PentagiConfig = Field(default_factory=PentagiConfig)
     a2a: A2aPolicy = Field(default_factory=A2aPolicy)
     schedules: SchedulesConfig = Field(default_factory=SchedulesConfig)
     mcp: McpConfig = Field(default_factory=McpConfig)
@@ -238,6 +251,7 @@ def load_config(config_dir: Path) -> AppConfig:
     workers = WorkersConfig(**staff_raw.get("workers", {}))
     opencode = OpencodeConfig(**(staff_raw.get("opencode") or {}))
     audio = AudioConfig(**(staff_raw.get("audio") or {}))
+    pentagi = PentagiConfig(**(staff_raw.get("pentagi") or {}))
     a2a = A2aPolicy(**(staff_raw.get("a2a") or {}))
     schedule_path = config_dir / "schedule.yaml"
     schedules = SchedulesConfig()
@@ -268,5 +282,6 @@ def load_config(config_dir: Path) -> AppConfig:
         skills=skills,
         opencode=opencode,
         audio=audio,
+        pentagi=pentagi,
         toolsets=toolsets,
     )

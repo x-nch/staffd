@@ -1,6 +1,9 @@
 """PentAGI tools - the only code that talks to the PentAGI instance on node-b."""
 
+import json
 import os
+import re
+import subprocess
 from collections.abc import Callable
 
 import httpx
@@ -170,3 +173,60 @@ APPROVED_EXECUTORS: dict[str, Callable[[dict], str]] = {
     "pentagi_start_flow": create_flow,
     "pentagi_stop_flow": stop_flow,
 }
+
+
+def _evidence_slug(flow_id: int, slug: str | None) -> str:
+    raw = (slug or f"flow-{flow_id}").strip().lower()
+    if ".." in raw or "/" in raw or "\\" in raw or "\x00" in raw:
+        raise ValueError(f"unsafe evidence slug {slug!r}")
+    name = re.sub(r"[^a-z0-9._-]+", "-", raw).strip("-.")
+    if not name:
+        raise ValueError("empty evidence slug")
+    return name[:80]
+
+
+def _write_evidence(remote_command: str, data: str, ssh_host: str) -> subprocess.CompletedProcess[str]:
+    argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", ssh_host, remote_command]
+    return subprocess.run(
+        argv, input=data, capture_output=True, text=True, timeout=30, check=False
+    )
+
+
+@tool
+def pentagi_pull_report(flow_id: int, slug: str = "") -> str:
+    """Fetch a flow's report and save it to the node-b evidence store (read-only on the target)."""
+    cfg = _cfg()
+    try:
+        name = _evidence_slug(flow_id, slug or None)
+    except ValueError as exc:
+        return f"refused: {exc}"
+    try:
+        with _client() as client:
+            resp = client.put(f"/api/v1/flows/{flow_id}", json={"action": "report"})
+    except httpx.HTTPError as exc:
+        return f"pentagi unavailable ({exc.__class__.__name__})"
+    problem = _failure(resp)
+    if problem:
+        return problem
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = {"report": resp.text}
+    report = payload.get("report") if isinstance(payload, dict) else None
+    if not isinstance(report, str) or not report.strip():
+        report = json.dumps(payload, indent=2, sort_keys=True)
+    raw = json.dumps(payload, indent=2, sort_keys=True)
+    root = f"{cfg.evidence_root.rstrip('/')}/{name}"
+    first = _write_evidence(
+        f"mkdir -p {root}/raw && cat > {root}/findings.md", report, cfg.ssh_host
+    )
+    if first.returncode != 0:
+        detail = first.stderr.strip() or f"exit {first.returncode}"
+        return f"evidence write failed ({detail}); report not persisted:\n{report}"
+    second = _write_evidence(
+        f"cat > {root}/raw/flow-{flow_id}.json", raw, cfg.ssh_host
+    )
+    if second.returncode != 0:
+        detail = second.stderr.strip() or f"exit {second.returncode}"
+        return f"findings saved to {root}/findings.md but raw dump failed ({detail})"
+    return f"saved evidence to node-b {root}/findings.md (+ raw/flow-{flow_id}.json)"

@@ -1,6 +1,7 @@
 """PentAGI toolset: API calls, approval gating, registry scope, evidence writes."""
 
 import json
+import subprocess
 
 import httpx
 import pytest
@@ -153,3 +154,52 @@ def test_stop_flow_requires_approval_then_puts_stop(mock_pentagi):
 
 def test_approved_executors_cover_the_approval_tools():
     assert set(pentagi.APPROVED_EXECUTORS) == {"pentagi_start_flow", "pentagi_stop_flow"}
+
+
+def _report_handler(request: httpx.Request) -> httpx.Response:
+    assert request.method == "PUT"
+    assert request.url.path == "/api/v1/flows/7"
+    assert json.loads(request.content) == {"action": "report"}
+    return httpx.Response(200, json={"report": "# Findings\n\nopen port 443", "tasks": []})
+
+
+def test_pull_report_writes_evidence_to_node_b(mock_pentagi, monkeypatch):
+    calls = []
+
+    def fake_run(argv, input=None, capture_output=None, text=None, timeout=None, check=False):
+        calls.append((argv, input))
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr("staffd.tools.pentagi.subprocess.run", fake_run)
+    mock_pentagi(_report_handler)
+
+    out = pentagi.pentagi_pull_report.invoke({"flow_id": 7, "slug": "X-NCH.com"})
+
+    assert "saved evidence to node-b ~/recon/results/x-nch.com" in out
+    first_argv, first_input = calls[0]
+    assert first_argv[:5] == ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"]
+    assert first_argv[5] == "node-b"
+    assert first_argv[6] == "mkdir -p ~/recon/results/x-nch.com/raw && cat > ~/recon/results/x-nch.com/findings.md"
+    assert "open port 443" in first_input
+    assert calls[1][0][6] == "cat > ~/recon/results/x-nch.com/raw/flow-7.json"
+
+
+def test_pull_report_refuses_unsafe_slug(mock_pentagi, monkeypatch):
+    monkeypatch.setattr(
+        "staffd.tools.pentagi.subprocess.run",
+        lambda *a, **k: subprocess.CompletedProcess(a[0], 0, "", ""),
+    )
+    mock_pentagi(_report_handler)
+    out = pentagi.pentagi_pull_report.invoke({"flow_id": 7, "slug": "../escape"})
+    assert out.startswith("refused: unsafe evidence slug")
+
+
+def test_pull_report_surfaces_write_failure(mock_pentagi, monkeypatch):
+    def fake_run(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 255, "", "ssh: connect failed")
+
+    monkeypatch.setattr("staffd.tools.pentagi.subprocess.run", fake_run)
+    mock_pentagi(_report_handler)
+    out = pentagi.pentagi_pull_report.invoke({"flow_id": 7, "slug": "x-nch.com"})
+    assert "evidence write failed" in out
+    assert "ssh: connect failed" in out

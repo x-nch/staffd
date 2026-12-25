@@ -61,7 +61,7 @@ def mock_web_http(monkeypatch):
 
 def test_web_search_formats_searxng_results(mock_web_http):
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.host == "127.0.0.1"
+        assert request.url.host == "192.168.1.10"
         assert request.url.port == 8888
         assert request.url.path == "/search"
         assert request.url.params["q"] == "staffd"

@@ -1,8 +1,12 @@
+import os
+
 import httpx
 from langchain_core.tools import tool
 
-SEARXNG_URL = "http://127.0.0.1:8888"
-RAGD_URL = "http://127.0.0.1:8000"
+# node-a SearXNG. The Mac 127.0.0.1:8888 tunnel points at node-b:8888, where
+# nothing listens, so 127.0.0.1:8888 fails with a connection error.
+SEARXNG_URL = os.environ.get("STAFFD_SEARXNG_URL", "http://192.168.1.10:8888")
+RAGD_URL = os.environ.get("STAFFD_RAGD_URL", "http://127.0.0.1:8000")
 TIMEOUT = 10.0
 MAX_RESULTS = 5
 

@@ -1,6 +1,6 @@
 from langchain_core.runnables import RunnableConfig
 
-from ..config import AppConfig
+from ..config import AppConfig, fallback_names
 from ..models import invoke_with_resilience
 from ..state import StaffState
 from ..tools import run_shell, write_draft
@@ -19,6 +19,38 @@ PROMPT = (
     "The slug must be a single filename component: no slashes, no '..'. Then reply "
     "with the plan itself. You never take external actions."
 )
+
+MODEL_ROUTING_NOTE = (
+    " Model routing / cost: the routes below show each model role and cost_tier: "
+    "cost_tier 0 = free (local llm-stack or OpenRouter ':free' tier), cost_tier >= 1 = "
+    "paid. Prefer local and free models (e.g. ornith, qwen3-14b, free-glm, nemotron); "
+    "only name a free alternative if a step needs a different model. Never plan paid "
+    "cloud usage (e.g. subq) unless the user explicitly asks for it."
+)
+
+
+def model_routing_guide(cfg: AppConfig) -> str:
+    """Staff -> model role -> model/tier lines, generated from the live config."""
+    lines = ["Configured model routes (role: provider/model, cost_tier, fallback):"]
+    for name in sorted(cfg.models.roles):
+        spec = cfg.models.roles[name]
+        fallbacks = ", ".join(fallback_names(spec)) or "none"
+        lines.append(
+            f"- {name}: {spec.provider.value}/{spec.model} "
+            f"(cost_tier={spec.capabilities.cost_tier}, fallback: {fallbacks})"
+        )
+    staff = [name for name in sorted(cfg.staff) if name != "supervisor"]
+    if staff:
+        lines.append("Staff -> model role:")
+        for name in staff:
+            role = cfg.staff[name].model_role
+            tier = (
+                cfg.models.roles[role].capabilities.cost_tier
+                if role in cfg.models.roles
+                else "unknown"
+            )
+            lines.append(f"- {name}: {role} (cost_tier={tier})")
+    return "\n".join(lines)
 
 
 def _validate(name: str, args: dict) -> str | None:
@@ -55,10 +87,13 @@ def planner_node(state: StaffState, config: RunnableConfig) -> dict:
     tools, extra = merge_toolset_tools(
         {"write_draft": write_draft, "run_shell": run_shell}, configured
     )
-    prompt = PROMPT
+    prompt = PROMPT + "\n\n" + model_routing_guide(cfg) + "\n" + MODEL_ROUTING_NOTE
     if extra:
-        prompt += " You can also call these toolset tools the same JSON way: " + "; ".join(
-            f"{name} - {tool.description}" for name, tool in extra.items()
+        prompt += (
+            " Additional tools available to you (beyond write_draft and run_shell): "
+            + "; ".join(f"{name} - {tool.description}" for name, tool in extra.items())
+            + '. Call them with ONLY a JSON object of the form '
+            '{"tool": "<name>", "args": {...}}.'
         )
 
     def validate(name: str, args: dict) -> str | None:

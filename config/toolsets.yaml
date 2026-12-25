@@ -6,6 +6,16 @@ toolsets:
       - staffd.tools.pentagi:pentagi_start_flow
       - staffd.tools.pentagi:pentagi_stop_flow
       - staffd.tools.pentagi:pentagi_pull_report
+  # Read-only OpenRouter account view for planning/routing decisions.
+  openrouter:
+    mcp:
+      - openrouter-admin__or_overview
+      - openrouter-admin__or_credits
+      - openrouter-admin__or_models_user
+      - openrouter-admin__or_activity
+      - openrouter-admin__or_keys_list
 agents:
   roles:
     recon: [pentagi]
+    supervisor: [openrouter]
+    planner: [openrouter]

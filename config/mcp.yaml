@@ -14,6 +14,15 @@ servers:
     command: [npx, -y, "@gongrzhe/server-calendar-autoauth-mcp"]
     read_only_tools: ["list_*", "get_*"]
     approval_tools: ["create_*", "update_*", "delete_*"]
+  # OpenRouter admin: credits, keys/limits, model catalog + live prices.
+  # The server is read-only unless OPENROUTER_ADMIN_ALLOW_WRITE=1 (never set
+  # here); every or_* tool is classified read-only, anything else needs approval.
+  # The opencode chief-of-staff agent uses the same server via
+  # ~/.config/opencode/opencode.json.
+  - name: openrouter-admin
+    command: [bash, -lc, 'set -a; source "$HOME/.xnch/config/env/secrets.env" >/dev/null 2>&1; set +a; exec npx -y openrouter-admin-mcp']
+    read_only_tools: ["or_*"]
+    approval_tools: ["*"]
   # - name: linkedin
   #   command: [uvx, mcp-server-linkedin@latest]   # READ-ONLY: send_message/connect_with_person are always forbidden
   #   # stale session: the user re-runs `uvx mcp-server-linkedin@latest --login` themselves

@@ -1,9 +1,13 @@
 default_role: ops
 # Chat picker name -> role below. qwen is the supervisor's model, ornith is
 # its local fallback role; reusing the roles keeps one source of truth.
+# free-glm and nemotron are zero-cost OpenRouter free-tier models (rate-limited;
+# prompts may be logged by the provider - never send secrets or customer PII).
 chat_models:
   qwen: supervisor
   ornith: supervisor-local
+  free-glm: free-glm
+  nemotron: nemotron
 roles:
   supervisor:
     provider: llm-stack
@@ -18,7 +22,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [free-glm]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   ops:
@@ -94,7 +98,19 @@ roles:
     base_url: https://opencode.ai/inference/openai/v1
     api_key_env: OPENCODE_API_KEY
     fallback: [supervisor-local]
-    capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
+    capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000, cost_tier: 1}
+    requires: {min_context: 8192}
+
+  # Free-tier reasoning on OpenRouter (cost_tier 0). Last-resort fallback for
+  # local roles when llm-stack is unavailable. Free tier may log prompts: no
+  # secrets or customer PII. Key: OPENROUTER_API_KEY.
+  free-glm:
+    provider: cloud
+    model: z-ai/glm-5.3:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    fallback: [nemotron]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
   # Nemotron free tier via OpenRouter (workspace xnch-systems). Key: OPENROUTER_API_KEY.
@@ -104,7 +120,7 @@ roles:
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     fallback: [supervisor-local]
-    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000}
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
   post-ideator:

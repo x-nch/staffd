@@ -14,6 +14,7 @@ class Capabilities(BaseModel):
     native_tools: bool = False
     context_limit: int = 8192
     max_prompt_chars: int = 24000
+    cost_tier: int = 0  # relative cost rank (0 = free/local)
 
 
 class RoleRequirements(BaseModel):

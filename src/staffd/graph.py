@@ -4,7 +4,8 @@ from langgraph.graph.state import CompiledStateGraph
 
 from .config import AppConfig
 from .approvals import approval_node
-from .staff import assistant, drafter, executor, ops, planner, post_ideator, recon, researcher, reviewer
+from .pods import build_pod_graph
+from .staff import assistant, drafter, executor, fixer, ops, planner, post_ideator, recon, researcher, reviewer
 from .state import StaffState
 from .supervisor import supervisor_node
 
@@ -20,18 +21,35 @@ def route_staff(state: StaffState) -> str:
 def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
     g = StateGraph(StaffState)
     g.add_node("supervisor", supervisor_node)
-    g.add_node("ops", ops.ops_node)
-    g.add_node("researcher", researcher.researcher_node)
-    g.add_node("drafter", drafter.drafter_node)
-    g.add_node("executor", executor.executor_node)
-    g.add_node("reviewer", reviewer.reviewer_node)
-    g.add_node("planner", planner.planner_node)
-    g.add_node("recon", recon.recon_node)
+    staff_nodes = {
+        "ops": ops.ops_node,
+        "researcher": researcher.researcher_node,
+        "drafter": drafter.drafter_node,
+        "executor": executor.executor_node,
+        "reviewer": reviewer.reviewer_node,
+        "planner": planner.planner_node,
+        "recon": recon.recon_node,
+        "fixer": fixer.fixer_node,
+    }
+    for name, node in staff_nodes.items():
+        g.add_node(name, node)
     g.add_node("approval", approval_node)
     g.add_node("post-ideator", post_ideator.post_ideator_node)
     g.add_node("assistant", assistant.assistant_node)
-    nodes = {name: name for name in ("supervisor", "ops", "researcher", "drafter", "executor", "reviewer", "planner", "recon", "post-ideator")}
-    entry_nodes = {**nodes, "assistant": "assistant"}
+
+    # Pod names must not collide with staff roles or reserved graph nodes, and
+    # every pod member must be a registered staff node. Raise before compiling.
+    reserved = {"supervisor", "approval", "assistant"}
+    for pod_name in cfg.pods.pods:
+        if pod_name in cfg.staff or pod_name in reserved:
+            raise ValueError(
+                f"pod name {pod_name!r} collides with a staff role or reserved name"
+            )
+    for pod_name, pod_spec in cfg.pods.pods.items():
+        g.add_node(pod_name, build_pod_graph(pod_name, pod_spec, staff_nodes))
+
+    nodes = {name: name for name in ("supervisor", *staff_nodes, "post-ideator")}
+    entry_nodes = {**nodes, "assistant": "assistant", **{p: p for p in cfg.pods.pods}}
 
     def entry(state: StaffState) -> str:
         direct = state.get("direct_agent")
@@ -42,17 +60,12 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
         "supervisor",
         route,
         {
-            "ops": "ops",
-            "researcher": "researcher",
-            "drafter": "drafter",
-            "executor": "executor",
-            "reviewer": "reviewer",
-            "planner": "planner",
-            "recon": "recon",
+            **{name: name for name in staff_nodes},
+            **{p: p for p in cfg.pods.pods},
             "FINISH": END,
         },
     )
-    for name in ("ops", "researcher", "drafter", "executor", "reviewer", "planner", "recon", "post-ideator"):
+    for name in (*staff_nodes, "post-ideator", *cfg.pods.pods):
         g.add_conditional_edges(
             name, route_staff, {"approval": "approval", "supervisor": "supervisor"}
         )

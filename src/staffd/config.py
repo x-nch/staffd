@@ -27,6 +27,8 @@ class ModelSpec(BaseModel):
     model: str
     base_url: str
     api_key_env: str | None = None
+    price_in_per_m: float = 0.0   # USD per 1M input tokens
+    price_out_per_m: float = 0.0  # USD per 1M output tokens
     fallback: str | list[str] | None = None
     capabilities: Capabilities = Field(default_factory=Capabilities)
     requires: RoleRequirements = Field(default_factory=RoleRequirements)
@@ -219,12 +221,29 @@ class StaffConfig(BaseModel):
     staff: dict[str, StaffSpec]
 
 
+class PodSpec(BaseModel):
+    mission: str = ""
+    model_role: str = "pod_supervisor"
+    members: list[str] = Field(default_factory=list)
+
+
+class PodsConfig(BaseModel):
+    pods: dict[str, PodSpec] = Field(default_factory=dict)
+
+
+class BudgetConfig(BaseModel):
+    daily_usd: float = 0.0    # 0 = disabled
+    monthly_usd: float = 0.0  # 0 = disabled
+    job_usd: float = 0.0      # 0 = disabled
+
+
 class AppConfig(BaseModel):
     staff: dict[str, StaffSpec]
     models: ModelsConfig
     permissions: PermissionsConfig
     service: ServiceConfig
     workers: WorkersConfig = Field(default_factory=WorkersConfig)
+    budget: BudgetConfig = Field(default_factory=BudgetConfig)
     opencode: OpencodeConfig = Field(default_factory=OpencodeConfig)
     audio: AudioConfig = Field(default_factory=AudioConfig)
     pentagi: PentagiConfig = Field(default_factory=PentagiConfig)
@@ -233,6 +252,7 @@ class AppConfig(BaseModel):
     mcp: McpConfig = Field(default_factory=McpConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     toolsets: ToolsetsConfig = Field(default_factory=ToolsetsConfig)
+    pods: PodsConfig = Field(default_factory=PodsConfig)
 
 
 def _load_yaml(path: Path) -> dict:
@@ -250,6 +270,7 @@ def load_config(config_dir: Path) -> AppConfig:
     permissions = PermissionsConfig(**_load_yaml(config_dir / "permissions.yaml"))
     service = ServiceConfig(**staff_raw.get("service", {}))
     workers = WorkersConfig(**staff_raw.get("workers", {}))
+    budget = BudgetConfig(**((staff_raw.get("budget") or {})))
     opencode = OpencodeConfig(**(staff_raw.get("opencode") or {}))
     audio = AudioConfig(**(staff_raw.get("audio") or {}))
     pentagi = PentagiConfig(**(staff_raw.get("pentagi") or {}))
@@ -271,12 +292,14 @@ def load_config(config_dir: Path) -> AppConfig:
     if (p := config_dir / "toolsets.yaml").exists():
         raw = _load_yaml(p)
         toolsets = ToolsetsConfig(**raw) if isinstance(raw, dict) else ToolsetsConfig()
+    pods = PodsConfig(pods=(staff_raw.get("pods") or {}))
     return AppConfig(
         staff=staff,
         models=models,
         permissions=permissions,
         service=service,
         workers=workers,
+        budget=budget,
         a2a=a2a,
         schedules=schedules,
         mcp=mcp,
@@ -285,4 +308,5 @@ def load_config(config_dir: Path) -> AppConfig:
         audio=audio,
         pentagi=pentagi,
         toolsets=toolsets,
+        pods=pods,
     )

@@ -500,7 +500,11 @@ def test_stream_route_caps_concurrent_streams(tmp_path, monkeypatch, fast_stream
     with TestClient(app) as client:
         with client.stream("POST", "/a2a/stream", json=body, headers=_HEADERS) as first:
             assert first.status_code == 200
-            assert _line_frame(next(first.iter_lines()))["result"]["task"]["id"] == job.id
+            # Keep the line iterator alive: httpx closes the response when the
+            # generator is garbage-collected (so an inline next() would close
+            # the stream and free the permit before the cap is checked).
+            lines = first.iter_lines()
+            assert _line_frame(next(lines))["result"]["task"]["id"] == job.id
             # The single permit is held by the open stream.
             refused = client.post("/a2a/stream", json=body, headers=_HEADERS)
             assert refused.status_code == 429
@@ -516,3 +520,22 @@ def test_stream_route_caps_concurrent_streams(tmp_path, monkeypatch, fast_stream
                     return
             time.sleep(0.01)
         pytest.fail("the stream permit was not released")
+
+
+def test_stream_permit_released_on_early_close_while_job_runs(
+    tmp_path, monkeypatch, fast_stream
+):
+    """Closing the client stream returns the permit immediately, even if the job
+    is still running (no waiting for the generator to be garbage-collected)."""
+    app = _app(tmp_path, monkeypatch, a2a={"card": {"max_streams": 1}})
+    job = _job(app.state.store, origin="a2a:smoke-1", status=JobStatus.running)
+    body = _subscribe_body(job.id)
+
+    with TestClient(app) as client:
+        with client.stream("POST", "/a2a/stream", json=body, headers=_HEADERS) as first:
+            assert first.status_code == 200
+            lines = first.iter_lines()
+            assert _line_frame(next(lines))["result"]["task"]["id"] == job.id
+            assert app.state.a2a_streams._value == 0
+        assert app.state.store.get(job.id).status is JobStatus.running
+        assert app.state.a2a_streams._value == 1

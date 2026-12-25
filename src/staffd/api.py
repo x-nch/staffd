@@ -10,7 +10,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, TypeVar
+from typing import Annotated, Any, TypeVar
 
 import yaml
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -29,21 +29,24 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from . import audio, metrics, trust
+from . import audio, metrics, spend, trust
 from .a2a.card import agent_card
 from .a2a.client import A2aClient
 from .a2a.rpc import dispatch as dispatch_rpc
 from .a2a.rpc import dispatch_stream as dispatch_stream_rpc
 from .a2a.rpc import handle_rpc, handle_rpc_stream
 from .config import ScheduleEntry, ToolsetsConfig, load_config
+from .crm import CrmStore
 from .graph import build_graph
-from .jobs import JobStatus, JobStore
+from .jobs import EventJobOutcome, JobStatus, JobStore
 from .logging import setup_logging
 from .mcp import McpRegistry
 from .models import ModelUnavailable
+from .spend import BudgetExceeded
 from .scheduler import Scheduler
 from .state import final_result
 from .skills import discover_skills
+from .tools import crm as crm_tools
 from .tools import fleet, shell, workspace
 from .tools import pentagi as pentagi_tools
 from .tools.a2a_delegate import is_allowlisted, url_origin
@@ -64,17 +67,44 @@ _TRUNCATED = "[truncated]"
 _T = TypeVar("_T")
 
 
+class _PermitReleasingResponse(StreamingResponse):
+    """StreamingResponse that runs ``on_close`` exactly once when the call ends.
+
+    On client disconnect Starlette cancels the body iterator without closing it,
+    so a permit released in the generator's ``finally`` would only come back when
+    the suspended generator is garbage-collected. Releasing in ``__call__``'s
+    finally makes the hand-back deterministic for disconnects and normal ends.
+    """
+
+    def __init__(self, *args: Any, on_close: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+        self._close_lock = threading.Lock()
+        self._closed = False
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with self._close_lock:
+                if not self._closed:
+                    self._closed = True
+                    self._on_close()
+
+
 def _invoke_as(
     origin: str,
     fn: Callable[[], _T],
     cancel_check: Callable[[], bool] | None = None,
+    scope_id: str = "",
 ) -> _T:
     """Run ``fn`` with the trust origin and cancel check set, restoring after."""
     previous = trust.current_origin()
     trust.set_origin(origin or "")
     token = trust.set_cancel_check(cancel_check)
     try:
-        return fn()
+        with spend.scoped(scope_id):
+            return fn()
     finally:
         trust.reset_cancel_check(token)
         trust.set_origin(previous)
@@ -205,6 +235,14 @@ class RunRequest(BaseModel):
     stream_tokens: bool = False   # assistant streams tokens (graph messages mode)
 
 
+class EventRequest(BaseModel):
+    event_id: str | None = None
+    thread_id: str | None = None
+    message: str
+    agent: str = "supervisor"
+    origin: str = ""
+
+
 class ResumeRequest(BaseModel):
     thread_id: str
     decision: str
@@ -230,6 +268,15 @@ class ChatRequest(BaseModel):
     agent: str = "supervisor"   # staff role, or "opencode:<allow-listed agent>"
     mode: str = "background"
     style: str | None = None   # ephemeral model instruction (e.g. voice style)
+
+
+class CreateDealRequest(BaseModel):
+    title: str
+    company_id: str | None = None
+    contact_id: str | None = None
+    stage: str = "new"
+    value_usd: float = 0.0
+    notes: str = ""
 
 
 def _message_role(message) -> str:
@@ -272,6 +319,9 @@ def create_app(
 
     graph = build_graph(cfg, checkpointer)
     store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
+    spend.configure(cfg.staff["ops"].workspace / "state/spend.db", cfg.budget)
+    crm_store = CrmStore(cfg.staff["ops"].workspace / "state/crm.db")
+    crm_tools.configure_crm(cfg.staff["ops"].workspace / "state/crm.db")
     registry = McpRegistry(cfg.mcp.servers)
     mcp_enabled = any(spec.enabled for spec in cfg.mcp.servers)
 
@@ -437,6 +487,7 @@ def create_app(
         retry_backoff_seconds=cfg.workers.retry_backoff_seconds,
     )
     app.state.store = store
+    app.state.crm = crm_store
     app.state.pool = pool
     app.state.mcp_registry = registry
 
@@ -467,6 +518,11 @@ def create_app(
             status_code=503,
             content={"detail": str(exc), "code": "model_unavailable"},
         )
+
+    @app.exception_handler(BudgetExceeded)
+    def _budget_exceeded(request, exc: BudgetExceeded):
+        logger.warning("budget_exceeded: %s", exc)
+        return JSONResponse(status_code=402, content={"detail": str(exc), "code": "budget_exceeded"})
 
     def _shape(thread_id: str, out: dict) -> dict:
         interrupts = out.get("__interrupt__") or []
@@ -511,6 +567,17 @@ def create_app(
                 headers={"Retry-After": "1"},
             )
 
+        release_lock = threading.Lock()
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            with release_lock:
+                if released:
+                    return
+                released = True
+            streams.release()
+
         def dispatch(method: str, params: dict) -> Iterator[str]:
             return dispatch_stream_rpc(method, params, store=store, pool=pool, cfg=cfg)
 
@@ -522,10 +589,11 @@ def create_app(
             try:
                 yield from frames
             finally:
-                streams.release()
+                release()
 
-        return StreamingResponse(
+        return _PermitReleasingResponse(
             _releasing(),
+            on_close=release,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-store"},
         )
@@ -589,14 +657,46 @@ def create_app(
             "tools": sorted(tools),
         }
 
+    @app.get("/spend", dependencies=[Depends(require_token)])
+    def spend_summary() -> dict:
+        return spend.summary()
+
     @app.get("/agents", dependencies=[Depends(require_token)])
     def agents() -> dict:
         """Everything a client may pick as a chat target: staffd staff roles, the
         allow-listed opencode agents on this Mac, and the local chat models."""
         return {
             "staff": sorted(cfg.staff),
+            "pods": sorted(cfg.pods.pods),
             "opencode": list(cfg.opencode.agents),
             "chat_models": sorted(cfg.models.chat_models),
+        }
+
+    @app.get("/crm/deals", dependencies=[Depends(require_token)])
+    def list_crm_deals(status: str | None = None, stage: str | None = None) -> dict:
+        return {"deals": crm_store.list_deals(status=status, stage=stage)}
+
+    @app.post("/crm/deals", status_code=201, dependencies=[Depends(require_token)])
+    def create_crm_deal(req: CreateDealRequest) -> dict:
+        return {
+            "deal": crm_store.create_deal(
+                title=req.title,
+                company_id=req.company_id,
+                contact_id=req.contact_id,
+                stage=req.stage,
+                value_usd=req.value_usd,
+                notes=req.notes,
+            )
+        }
+
+    @app.get("/crm/deals/{deal_id}", dependencies=[Depends(require_token)])
+    def get_crm_deal(deal_id: str) -> dict:
+        deal = crm_store.get_deal(deal_id)
+        if deal is None:
+            return JSONResponse(status_code=404, content={"detail": "deal not found"})
+        return {
+            "deal": deal,
+            "activities": crm_store.list_activities(deal_id=deal_id),
         }
 
     voice_state_path = cfg.staff["ops"].workspace / "state/voice-state.json"
@@ -653,7 +753,7 @@ def create_app(
         if req.stream_tokens:
             entry_state["stream_tokens"] = True
         if req.agent and req.agent != "supervisor":
-            if req.agent in cfg.staff:
+            if req.agent in cfg.staff or req.agent in cfg.pods.pods:
                 entry_state["direct_agent"] = req.agent
             elif req.agent in cfg.models.chat_models:
                 entry_state["direct_agent"] = "assistant"
@@ -667,12 +767,51 @@ def create_app(
             out = _invoke_as(
                 req.origin,
                 lambda: graph.invoke(_entry_state(req), config=_cfg(req.thread_id)),
+                scope_id=req.thread_id,
             )
             response = _shape(req.thread_id, out)
             return JSONResponse(status_code=200, content=response)
         job = store.create(req.thread_id, req.agent, req.message, origin=req.origin)
         pool.submit(job)
         return {"job_id": job.id, "thread_id": req.thread_id, "status": job.status.value}
+
+    @app.post("/events/{source}", status_code=202, dependencies=[Depends(require_token)])
+    def events(source: str, req: EventRequest):
+        """Accept one external event, deduped on ``(source, event_id)``.
+
+        The first submission creates and queues a job; repeats of the same
+        event return the stored job without enqueuing a second one.
+        """
+        source = source.strip()
+        if not source:
+            raise HTTPException(status_code=400, detail="source must not be empty")
+        event_id = (req.event_id or "").strip() or uuid.uuid4().hex
+        allowed = {"supervisor", *cfg.staff, *cfg.pods.pods}
+        if req.agent not in allowed:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": f"unknown agent {req.agent!r}"},
+            )
+        thread_id = req.thread_id or f"event-{source}-{event_id}"
+        origin = req.origin or f"event:{source}"
+        outcome, job = store.create_event_job(
+            source=source,
+            event_id=event_id,
+            thread_id=thread_id,
+            agent=req.agent,
+            prompt=req.message,
+            origin=origin,
+        )
+        if outcome is EventJobOutcome.created:
+            pool.submit(job)
+            metrics.EVENT_SUBMISSIONS.inc(source=source)
+        return {
+            "job_id": job.id,
+            "thread_id": job.thread_id,
+            "event_id": event_id,
+            "status": job.status.value,
+            "duplicate": outcome is EventJobOutcome.duplicate,
+        }
 
     @app.post("/chat", dependencies=[Depends(require_token)])
     def chat(req: ChatRequest):
@@ -926,6 +1065,7 @@ def create_app(
                 job.origin,
                 lambda: graph.invoke(Command(resume=req.decision), config=_cfg(job.thread_id)),
                 cancel_check=lambda: pool._is_cancelled_now(job_id),
+                scope_id=job.thread_id,
             )
         except trust.JobCancelled:
             pool._is_cancelled(job_id)  # consume the in-memory marker
@@ -982,6 +1122,7 @@ def create_app(
                     if target is not None
                     else None
                 ),
+                scope_id=req.thread_id,
             )
         except trust.JobCancelled:
             if target is not None:

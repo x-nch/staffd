@@ -96,6 +96,7 @@ def test_cfg_carries_toolset_tools_for_every_staff_role(tmp_path):
         "reviewer",
         "planner",
         "recon",
+        "fixer",
         "post-ideator",
     }
     assert set(captured["researcher"]) == {"web_search", "greet"}

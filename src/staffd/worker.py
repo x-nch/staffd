@@ -9,7 +9,7 @@ from pathlib import Path
 
 from langchain_core.messages import HumanMessage
 
-from . import metrics, trust
+from . import metrics, spend, trust
 from .jobs import Job, JobStatus, JobStore
 from .state import final_result
 
@@ -244,15 +244,20 @@ class WorkerPool:
         """Run the graph once; a failed invocation raises so it can be retried."""
         config = self.config_for(job.thread_id)
         state: dict = {"messages": [HumanMessage(job.prompt)]}
-        staff = getattr(config["configurable"].get("app_config"), "staff", {}) or {}
-        if job.agent and job.agent != "supervisor" and job.agent in staff:
-            # A job addressed to one staff role runs it directly - no routing luck.
+        app_cfg = config["configurable"].get("app_config")
+        staff = getattr(app_cfg, "staff", {}) or {}
+        pods = getattr(getattr(app_cfg, "pods", None), "pods", {}) or {}
+        if job.agent and job.agent != "supervisor" and (
+            job.agent in staff or job.agent in pods
+        ):
+            # A job addressed to one staff role or pod runs it directly - no routing luck.
             state["direct_agent"] = job.agent
         previous = trust.current_origin()
         trust.set_origin(job.origin or "")
         token = trust.set_cancel_check(lambda: self._is_cancelled_now(job.id))
         try:
-            return self.graph.invoke(state, config=config)
+            with spend.scoped(job.id):
+                return self.graph.invoke(state, config=config)
         finally:
             trust.reset_cancel_check(token)
             trust.set_origin(previous)

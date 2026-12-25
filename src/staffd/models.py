@@ -12,7 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict
 
-from . import metrics
+from . import metrics, spend
 from .config import ModelSpec, ModelsConfig, Provider, fallback_names
 from .routing import CircuitBreaker, ModelRouter
 
@@ -203,6 +203,26 @@ def _fallback_role(role: str, cfg: ModelsConfig) -> str | None:
 _BREAKER = CircuitBreaker()
 
 
+def _record_spend(
+    role: str, spec: ModelSpec | None, prompt_chars: int, reply: BaseMessage
+) -> None:
+    usage = getattr(reply, "usage_metadata", None) or {}
+    input_tokens = usage.get("input_tokens") if isinstance(usage, dict) else None
+    output_tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+    output_content = reply.content if isinstance(reply.content, str) else str(reply.content)
+    spend.record_call(
+        role=role,
+        provider=spec.provider.value if spec else "unknown",
+        model=spec.model if spec else "unknown",
+        input_chars=prompt_chars,
+        output_chars=len(output_content),
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        price_in_per_m=spec.price_in_per_m if spec else 0.0,
+        price_out_per_m=spec.price_out_per_m if spec else 0.0,
+    )
+
+
 def invoke_with_resilience(
     role: str,
     cfg: ModelsConfig,
@@ -213,9 +233,11 @@ def invoke_with_resilience(
     router: ModelRouter | None = None,
 ) -> BaseMessage:
     env = os.environ if env is None else env
+    prompt_chars = sum(len(m.content) for m in messages if isinstance(m.content, str))
+    spend.check_budget(role)
     if model is not None:
         try:
-            return _invoke_with_retry(model, messages)
+            reply = _invoke_with_retry(model, messages)
         except Exception as exc:
             fallback = _fallback_role(role, cfg)
             if fallback is None:
@@ -227,15 +249,18 @@ def invoke_with_resilience(
                 extra={"role": role, "fallback": fallback, "error": str(exc)},
             )
             try:
-                return _invoke_with_retry(
+                reply = _invoke_with_retry(
                     build_chat_model(fallback, cfg, env=env), messages
                 )
             except Exception as fallback_exc:
                 raise ModelUnavailable(
                     f"model backends unavailable for role {role!r}"
                 ) from fallback_exc
+            _record_spend(role, cfg.roles.get(fallback), prompt_chars, reply)
+        else:
+            _record_spend(role, cfg.roles.get(role), prompt_chars, reply)
+        return reply
     router = router or ModelRouter(cfg, breaker=_BREAKER)
-    prompt_chars = sum(len(m.content) for m in messages if isinstance(m.content, str))
     chain = router.chain(role, prompt_chars=prompt_chars, env=env)
     if not chain:
         budgets = [
@@ -271,5 +296,6 @@ def invoke_with_resilience(
             )
             continue
         router.breaker.record_success(key)
+        _record_spend(role, spec, prompt_chars, reply)
         return reply
     raise ModelUnavailable(f"model backends unavailable for role {role!r}") from last

@@ -35,12 +35,36 @@ staff:
   recon:
     mission: Drive PentAGI flows on registered targets, with approval on every launch.
     model_role: recon
+  fixer:
+    mission: Diagnose defects and prepare the smallest correct fix; verify with tests.
+    model_role: fixer
   post-ideator:
     mission: Turn the latest progress digest into three post ideas in ~/to-post.
     model_role: post-ideator
 workers:
   max_concurrency: 3
   job_timeout_minutes: 30
+pods:
+  eng_pod:
+    mission: Engineering, architecture and infra - build, test, review and deploy-prep.
+    model_role: pod_supervisor
+    members: [planner, executor, reviewer, recon, ops]
+  growth_pod:
+    mission: Growth, brand and demand - market intel, SEO/docs, media drafts, brand checks.
+    model_role: pod_supervisor
+    members: [researcher, drafter, reviewer]
+  revenue_pod:
+    mission: BizDev and revenue - prospect research, persona, outreach drafts, deal notes.
+    model_role: pod_supervisor
+    members: [researcher, drafter]
+  cs_pod:
+    mission: Post-sale - onboarding, support triage and follow-ups.
+    model_role: pod_supervisor
+    members: [ops, drafter]
+budget:
+  daily_usd: 1.00
+  monthly_usd: 4.00
+  job_usd: 0.25
 skills:
   dirs:
   - ~/.agents/skills

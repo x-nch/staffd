@@ -32,6 +32,7 @@ _SKILLS: dict[str, tuple[str, str, tuple[str, ...]]] = {
         "APPROVE or CHANGES NEEDED verdict.",
         (),
     ),
+    "fixer": ("Fixer", "Diagnoses defects and prepares the smallest correct fix.", ()),
     "post-ideator": ("Post Ideator", "Turns a progress digest into post ideas for review.", ()),
 }
 

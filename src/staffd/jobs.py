@@ -32,6 +32,13 @@ class A2aJobOutcome(StrEnum):
     busy = "busy"
 
 
+class EventJobOutcome(StrEnum):
+    """What ``JobStore.create_event_job`` did for one event."""
+
+    created = "created"
+    duplicate = "duplicate"
+
+
 ALLOWED_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
     JobStatus.queued: {JobStatus.running, JobStatus.cancelled, JobStatus.failed},
     JobStatus.running: {
@@ -86,6 +93,10 @@ class JobStore:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS a2a_messages (client TEXT, message_id TEXT, "
                 "job_id TEXT, PRIMARY KEY (client, message_id))"
+            )
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS event_jobs (source TEXT, event_id TEXT, "
+                "job_id TEXT, created_at TEXT, PRIMARY KEY (source, event_id))"
             )
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS job_events (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
@@ -199,6 +210,69 @@ class JobStore:
         finally:
             conn.close()
         return A2aJobOutcome.created, job
+
+    def create_event_job(
+        self,
+        *,
+        source: str,
+        event_id: str,
+        thread_id: str,
+        agent: str,
+        prompt: str,
+        origin: str,
+    ) -> tuple[EventJobOutcome, Job]:
+        """Create one job per ``(source, event_id)``, atomically deduped.
+
+        Runs under ``BEGIN IMMEDIATE`` so the dedupe lookup and both inserts
+        are one atomic step: concurrent events cannot both create a job.
+        Returns ``(outcome, job)``:
+
+        - ``created``: a new committed job - the caller submits it to the pool;
+        - ``duplicate``: the event was accepted before - ``job`` is the one
+          stored for the first send.
+        """
+        now = _now()
+        job = Job(id=uuid.uuid4().hex[:12], thread_id=thread_id, agent=agent,
+                  prompt=prompt, origin=origin, status=JobStatus.queued,
+                  created_at=now, updated_at=now)
+        conn = self._conn()
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT job_id FROM event_jobs WHERE source = ? AND event_id = ?",
+                (source, event_id),
+            ).fetchone()
+            if row is not None:
+                stored = conn.execute(
+                    f"SELECT {_COLUMNS} FROM jobs WHERE id = ?", (row["job_id"],)
+                ).fetchone()
+                if stored is not None:
+                    conn.execute("COMMIT")
+                    return EventJobOutcome.duplicate, self._row(stored)
+                # A dangling dedupe row (its job is gone): forget it here, in
+                # the same transaction, so there is nothing to retry.
+                conn.execute(
+                    "DELETE FROM event_jobs WHERE source = ? AND event_id = ?",
+                    (source, event_id),
+                )
+            conn.execute(
+                "INSERT INTO event_jobs (source, event_id, job_id, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (source, event_id, job.id, now),
+            )
+            self._insert(conn, job)
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass  # never mask the original failure
+            raise
+        finally:
+            conn.close()
+        return EventJobOutcome.created, job
 
     def a2a_message_job(self, client: str, message_id: str) -> str | None:
         """The job id recorded for a previously accepted ``(client, message_id)``."""

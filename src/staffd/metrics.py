@@ -83,8 +83,14 @@ JOB_RESULTS = Counter("staffd_jobs_total", "Job outcomes", labels=("status",))
 MODEL_FAILURES = Counter(
     "staffd_model_failures_total", "Model endpoint failures", labels=("endpoint",)
 )
+MODEL_COST_USD = Counter(
+    "staffd_model_cost_usd_total", "Estimated model spend in USD", labels=("role", "model")
+)
 SCHEDULER_SUBMISSIONS = Counter(
     "staffd_scheduler_submissions_total", "Scheduled job submissions"
+)
+EVENT_SUBMISSIONS = Counter(
+    "staffd_event_submissions_total", "Event submissions accepted", labels=("source",)
 )
 RUNNING_JOBS = Gauge("staffd_jobs_running", "Jobs currently running")
 
@@ -93,7 +99,9 @@ REGISTRY: list[Counter | Gauge] = [
     REQUEST_DURATION,
     JOB_RESULTS,
     MODEL_FAILURES,
+    MODEL_COST_USD,
     SCHEDULER_SUBMISSIONS,
+    EVENT_SUBMISSIONS,
     RUNNING_JOBS,
 ]
 

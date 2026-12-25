@@ -14,7 +14,7 @@ from .tools.skills import load_skill_tool
 
 logger = logging.getLogger("staffd.supervisor")
 
-ROSTER = ("ops", "researcher", "drafter", "executor", "reviewer", "planner", "recon")
+ROSTER = ("ops", "researcher", "drafter", "executor", "reviewer", "planner", "recon", "fixer")
 
 PROMPT = (
     "You are the supervisor of a staff of agents. Choose which staff member handles the user's request: "
@@ -22,6 +22,8 @@ PROMPT = (
     "If the request is ambiguous, multi-step, or needs decomposition, choose planner "
     "first; then dispatch each step it names. "
     "For PentAGI, recon or pentest work on a target, choose recon. "
+    "For bugs, defects, or broken configs/services that need diagnosis and a fix, "
+    "choose fixer. "
     'You can load a skill with {"tool": "load_skill", "args": {"name": "<skill>"}}. '
     'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}. '
     "After a dispatch the result arrives as a Tool result message: keep going with it. "
@@ -70,6 +72,13 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
             dispatchable, runner, depth, dict(config["configurable"])
         )
     prompt = PROMPT
+    pod_names = sorted(cfg.pods.pods)
+    roster = (*ROSTER, *pod_names)
+    if pod_names:
+        prompt += (
+            f" You can also route to these pods (each is a sub-supervisor over its "
+            f"member staff): {', '.join(pod_names)}."
+        )
     if cfg.opencode.agents:
         tools["opencode_dispatch"] = opencode_dispatch_tool(
             timeout=float(cfg.opencode.timeout_s)
@@ -78,7 +87,7 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
     out = run_tool_loop(invoke, prompt, state.get("messages", []), tools, _validate)
     reply = out["result"].strip()
     first_line = reply.splitlines()[0].strip().strip(".,:") if reply else ""
-    if first_line in ROSTER:
+    if first_line in roster:
         choice = first_line
     elif first_line.lower() == "finish":
         choice = "FINISH"
@@ -88,6 +97,6 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
     # Keep the tool-loop messages (loaded skill bodies, dispatch results) in the
     # graph state so they reach later staff and the job result.
     return {
-        "next": choice if choice in ROSTER else "FINISH",
+        "next": choice if choice in roster else "FINISH",
         "messages": out.get("messages") or [],
     }

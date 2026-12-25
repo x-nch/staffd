@@ -21,3 +21,13 @@ def _no_live_tokens(monkeypatch):
     """Tests must not inherit the operator's real API tokens from the shell."""
     monkeypatch.delenv("STAFFD_API_TOKEN", raising=False)
     monkeypatch.delenv("STAFFD_A2A_TOKEN", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_spend():
+    """Tests must not leak spend config/rows into the live workspace ledger."""
+    from staffd import spend
+
+    spend.reset()
+    yield
+    spend.reset()

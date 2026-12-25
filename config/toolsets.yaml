@@ -14,8 +14,22 @@ toolsets:
       - openrouter-admin__or_models_user
       - openrouter-admin__or_activity
       - openrouter-admin__or_keys_list
+  crm:
+    python:
+      - staffd.tools.crm:crm_create_company
+      - staffd.tools.crm:crm_list_companies
+      - staffd.tools.crm:crm_create_contact
+      - staffd.tools.crm:crm_create_deal
+      - staffd.tools.crm:crm_get_deal
+      - staffd.tools.crm:crm_list_deals
+      - staffd.tools.crm:crm_update_deal
+      - staffd.tools.crm:crm_log_activity
+      - staffd.tools.crm:crm_list_activities
+      - staffd.tools.crm:crm_add_signal
 agents:
   roles:
     recon: [pentagi]
-    supervisor: [openrouter]
-    planner: [openrouter]
+    supervisor: [openrouter, crm]
+    planner: [openrouter, crm]
+    researcher: [crm]
+    drafter: [crm]

@@ -28,6 +28,8 @@ roles:
       - systemctl status *
       - docker ps*
       - git status*
+      - wakecore
+      - /usr/local/bin/wakecore
   researcher:
     shell_allow: []
     write_roots: []
@@ -83,6 +85,35 @@ roles:
     shell_allow: []
     write_roots: []
     external: []
+  fixer:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+    fleet:
+      shell_allow:
+      - df -h*
+      - uptime*
+      - free -h*
+      - systemctl status *
+      - docker ps*
+      - git status*
   post-ideator:
     shell_allow:
     - ls -t /Users/xnch/to-post*
@@ -102,5 +133,8 @@ hosts:
     - node-a
     - node-b
     executor:
+    - node-a
+    - node-b
+    fixer:
     - node-a
     - node-b

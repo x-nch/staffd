@@ -25,12 +25,21 @@ roles:
     fallback: [free-glm]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
+  # Routes work inside a pod subgraph (supervisor -> pod -> member staff).
+  pod_supervisor:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    requires: {min_context: 8192}
   ops:
     provider: llm-stack
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   researcher:
@@ -38,7 +47,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   drafter:
@@ -46,7 +55,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   executor:
@@ -54,7 +63,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   reviewer:
@@ -62,7 +71,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: null
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   planner:
@@ -81,6 +90,16 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
+  # Fixer: default to the free OpenRouter Nemotron model; fall back to opencode
+  # big-pickle (role subq) when the free tier is unavailable.
+  fixer:
+    provider: cloud
+    model: nvidia/nemotron-3.5-lightning:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    fallback: [subq]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
   # node-b llama-server (:8080) is not tunneled to the Mac, so it is not a
   # reachable endpoint from here. Add it back only once the tunnel exists:
   # e.g.
@@ -89,14 +108,16 @@ roles:
   #     model: <local model>
   #     base_url: http://127.0.0.1:8080   # via autossh tunnel to node-b
 
-  # SubQ-Savant via the opencode gateway (https://opencode.ai/inference/openai/v1).
+  # Big Pickle via the opencode gateway (https://opencode.ai/inference/openai/v1).
   # Works when the free quota allows or the account is on a paid plan; conservative
   # capability defaults until verified. Key: OPENCODE_API_KEY in secrets.env.
   subq:
     provider: cloud
-    model: subq-savant-1.4-free
+    model: big-pickle
     base_url: https://opencode.ai/inference/openai/v1
     api_key_env: OPENCODE_API_KEY
+    price_in_per_m: 0.05
+    price_out_per_m: 0.25  # conservative placeholder; update to the opencode plan price
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000, cost_tier: 1}
     requires: {min_context: 8192}
@@ -109,6 +130,8 @@ roles:
     model: z-ai/glm-5.3:free
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
     fallback: [nemotron]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
@@ -119,6 +142,8 @@ roles:
     model: nvidia/nemotron-3.5-lightning:free
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}

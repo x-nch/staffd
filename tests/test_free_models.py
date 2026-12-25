@@ -144,3 +144,45 @@ def test_planner_prompt_lists_model_routes_and_free_models(monkeypatch):
     assert "planner: planner (cost_tier=0)" in prompt
     assert "Never plan paid cloud usage" in prompt
     assert out["result"] == "1. ops: check services"
+
+
+def test_local_staff_roles_fall_back_to_free_chain():
+    """When llm-stack is asleep/unloaded, staff must fail over to free models.
+
+    Regression for jobs e0ef91106acc / 89a35abe6e82: ops had no fallback, so a
+    node-b outage surfaced as 'no model endpoint available for role ops' while
+    the supervisor could fall back to free-glm.
+    """
+    cfg = load_config(CONFIG_DIR)
+    for role in ("ops", "researcher", "drafter", "executor", "reviewer"):
+        assert "supervisor-local" in (cfg.models.roles[role].fallback or []), role
+    router = ModelRouter(cfg.models, probe=lambda s: False)
+    chain = router.chain("ops")
+    # supervisor-local aliases the same llm-stack ornith endpoint (deduped), then
+    # the free OpenRouter models remain as fallbacks.
+    assert [(s.provider, s.model) for s in chain] == [
+        (Provider.llm_stack, "ornith"),
+        (Provider.cloud, "z-ai/glm-5.3:free"),
+        (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
+    ]
+
+
+def test_ops_may_run_wakecore_on_node_a():
+    """ops is allowed to run the node-a wakecore command (wake node-b)."""
+    import subprocess
+
+    from staffd.tools import fleet
+
+    cfg = load_config(CONFIG_DIR)
+    assert "wakecore" in cfg.permissions.roles["ops"].fleet.shell_allow
+    fleet.configure_fleet(cfg.permissions.hosts)
+    fleet.configure_permissions(cfg.permissions)
+    calls = []
+
+    def runner(argv, timeout):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="woke", stderr="")
+
+    assert fleet.fleet_exec("node-a", "wakecore", "ops", runner=runner) == "woke"
+    assert calls[0][-2] == "x-nch@192.168.1.10"
+    assert calls[0][-1] == "wakecore"

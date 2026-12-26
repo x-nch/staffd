@@ -90,6 +90,63 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
+  # Engineering pod (Phase 2): local llm-stack models, cost_tier 0.
+  architect:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [free-glm]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  frontend:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  backend:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  ml_prompt:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  qa:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  secops:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  sre:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
   # Fixer: default to the free OpenRouter Nemotron model; fall back to opencode
   # big-pickle (role subq) when the free tier is unavailable.
   fixer:

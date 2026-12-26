@@ -98,6 +98,13 @@ def test_cfg_carries_toolset_tools_for_every_staff_role(tmp_path):
         "recon",
         "fixer",
         "post-ideator",
+        "architect",
+        "frontend",
+        "backend",
+        "ml_prompt",
+        "qa",
+        "secops",
+        "sre",
     }
     assert set(captured["researcher"]) == {"web_search", "greet"}
     assert captured["ops"] == {}
@@ -313,7 +320,7 @@ def test_toolset_tools_cannot_shadow_builtins(
     model = _Scripted(
         responses=[
             AIMessage(content=json.dumps({"tool": collision, "args": args})),
-            AIMessage(content="done"),
+            AIMessage(content=json.dumps({"tool": collision, "args": args})),
         ]
     )
     monkeypatch.setattr(

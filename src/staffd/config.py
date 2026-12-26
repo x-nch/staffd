@@ -226,6 +226,7 @@ class PodSpec(BaseModel):
     mission: str = ""
     model_role: str = "pod_supervisor"
     members: list[str] = Field(default_factory=list)
+    pipeline: str = ""
 
 
 class PodsConfig(BaseModel):

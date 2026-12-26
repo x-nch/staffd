@@ -15,6 +15,9 @@ class StaffState(TypedDict, total=False):
     chat_model: str
     style: str | None
     stream_tokens: bool
+    eng_attempts: int
+    qa_status: str
+    secops_status: str
 
 
 def final_result(out: dict) -> str:

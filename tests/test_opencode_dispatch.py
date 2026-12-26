@@ -48,3 +48,35 @@ def test_output_is_capped():
     tool = opencode_dispatch_tool(runner=_runner([], out="x" * 20000), max_output=100)
     out = tool.invoke({"agent": "night-shift", "prompt": "x"})
     assert len(out) <= 120 and "[truncated]" in out
+
+
+def test_allowed_agents_restricts_global_allowlist():
+    configure_opencode(["chief-of-staff", "builder"])
+    calls = []
+    tool = opencode_dispatch_tool(runner=_runner(calls), allowed_agents=["builder"])
+    assert tool.invoke({"agent": "builder", "prompt": "do it"}) == "opencode says hi"
+    assert len(calls) == 1
+    with pytest.raises(OpencodeDenied) as info:
+        tool.invoke({"agent": "chief-of-staff", "prompt": "x"})
+    assert "not allow-listed" in str(info.value)
+    assert "available: builder" in str(info.value)
+    assert len(calls) == 1
+
+
+def test_allowed_agents_cannot_widen_global_allowlist():
+    configure_opencode(["chief-of-staff"])
+    calls = []
+    tool = opencode_dispatch_tool(runner=_runner(calls), allowed_agents=["builder"])
+    with pytest.raises(OpencodeDenied) as info:
+        tool.invoke({"agent": "builder", "prompt": "x"})
+    assert "not allow-listed" in str(info.value)
+    assert "available: none" in str(info.value)
+    assert calls == []
+
+
+def test_without_restriction_global_allowlist_is_unchanged():
+    configure_opencode(["chief-of-staff", "builder"])
+    calls = []
+    tool = opencode_dispatch_tool(runner=_runner(calls))
+    assert tool.invoke({"agent": "chief-of-staff", "prompt": "x"}) == "opencode says hi"
+    assert len(calls) == 1

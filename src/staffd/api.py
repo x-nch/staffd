@@ -459,6 +459,8 @@ def create_app(
         executor = pentagi_tools.APPROVED_EXECUTORS.get(tool)
         if executor is not None:
             return executor(arguments)
+        if tool == "fleet_restart":
+            return fleet.execute_approved_restart(arguments)
         return registry.execute_approved(tool, arguments)
 
     def _cfg(thread_id: str) -> dict:

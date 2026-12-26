@@ -230,7 +230,8 @@ def test_ops_node_reports_tool_error_instead_of_raising(monkeypatch):
 def test_ops_node_rejects_invalid_tool_args(monkeypatch):
     from staffd import staff
 
-    ops_model = _scripted(['{"tool": "run_shell", "args": {"command": "echo hi"}}'])
+    bad = '{"tool": "run_shell", "args": {"command": "echo hi"}}'
+    ops_model = _scripted([bad, bad])
     _patch_invoke(monkeypatch, staff.ops, ops_model)
 
     out = staff.ops.ops_node(
@@ -240,7 +241,10 @@ def test_ops_node_rejects_invalid_tool_args(monkeypatch):
 
     assert out["result"].startswith("invalid tool call:")
     assert "role" in out["result"]
-    assert [m.content for m in out["messages"]] == [out["result"]]
+    assert any(
+        isinstance(m, HumanMessage) and "invalid tool call" in m.content
+        for m in out["messages"]
+    )
 
 
 

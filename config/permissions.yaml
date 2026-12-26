@@ -121,6 +121,173 @@ roles:
     write_roots:
     - ~/to-post
     external: []
+  architect:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  frontend:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  backend:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  ml_prompt:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  qa:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    - /Users/xnch/.xnch/chief-of-staff/bin/remote-build.sh *
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+    fleet:
+      shell_allow:
+      - df -h*
+      - uptime*
+      - free -h*
+      - systemctl status *
+      - docker ps*
+      - git status*
+  secops:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    - ruff*
+    - /opt/homebrew/bin/ruff*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  sre:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - df -h*
+    - ps aux*
+    - launchctl list*
+    - cat /Users/xnch/xnchSystems/staffd/src/*
+    - cat /Users/xnch/xnchSystems/staffd/tests/*
+    - cat /Users/xnch/xnchSystems/staffd/config/*
+    - cat /Users/xnch/xnchSystems/staffd/README.md
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.config/opencode/agents/*
+    - cat /Users/xnch/.config/opencode/opencode.json
+    - /Users/xnch/xnchSystems/staffd/.venv/bin/pytest*
+    - /Users/xnch/.xnch/chief-of-staff/bin/remote-build.sh *
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+    fleet:
+      shell_allow:
+      - df -h*
+      - uptime*
+      - free -h*
+      - systemctl status *
+      - docker ps*
+      - git status*
 hosts:
   defaults:
     node-a:
@@ -136,5 +303,11 @@ hosts:
     - node-a
     - node-b
     fixer:
+    - node-a
+    - node-b
+    qa:
+    - node-a
+    - node-b
+    sre:
     - node-a
     - node-b

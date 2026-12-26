@@ -41,6 +41,27 @@ staff:
   post-ideator:
     mission: Turn the latest progress digest into three post ideas in ~/to-post.
     model_role: post-ideator
+  architect:
+    mission: Turn an engineering request into a spec with affected files, contracts and acceptance tests.
+    model_role: architect
+  frontend:
+    mission: Implement and verify the frontend slice of an engineering spec.
+    model_role: frontend
+  backend:
+    mission: Implement and verify the backend slice of an engineering spec.
+    model_role: backend
+  ml_prompt:
+    mission: Implement and verify the ML/prompt/model-routing slice of an engineering spec.
+    model_role: ml_prompt
+  qa:
+    mission: Run acceptance tests locally or on node-a and report PASS or FAIL with evidence.
+    model_role: qa
+  secops:
+    mission: Review changes read-only for security and secret leaks; no external pentest.
+    model_role: secops
+  sre:
+    mission: Verify runtime readiness and request approval-gated service restarts.
+    model_role: sre
 workers:
   max_concurrency: 3
   job_timeout_minutes: 30
@@ -48,7 +69,8 @@ pods:
   eng_pod:
     mission: Engineering, architecture and infra - build, test, review and deploy-prep.
     model_role: pod_supervisor
-    members: [planner, executor, reviewer, recon, ops]
+    pipeline: eng
+    members: [architect, frontend, backend, ml_prompt, qa, secops, sre, reviewer, recon]
   growth_pod:
     mission: Growth, brand and demand - market intel, SEO/docs, media drafts, brand checks.
     model_role: pod_supervisor

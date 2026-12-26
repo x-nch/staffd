@@ -2,10 +2,23 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 
-from .config import AppConfig
 from .approvals import approval_node
+from .config import AppConfig
+from .pod_graphs import PIPELINES
 from .pods import build_pod_graph
-from .staff import assistant, drafter, executor, fixer, ops, planner, post_ideator, recon, researcher, reviewer
+from .staff import (
+    assistant,
+    drafter,
+    eng,
+    executor,
+    fixer,
+    ops,
+    planner,
+    post_ideator,
+    recon,
+    researcher,
+    reviewer,
+)
 from .state import StaffState
 from .supervisor import supervisor_node
 
@@ -30,6 +43,13 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
         "planner": planner.planner_node,
         "recon": recon.recon_node,
         "fixer": fixer.fixer_node,
+        "architect": eng.architect_node,
+        "frontend": eng.frontend_node,
+        "backend": eng.backend_node,
+        "ml_prompt": eng.ml_prompt_node,
+        "qa": eng.qa_node,
+        "secops": eng.secops_node,
+        "sre": eng.sre_node,
     }
     for name, node in staff_nodes.items():
         g.add_node(name, node)
@@ -46,7 +66,15 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
                 f"pod name {pod_name!r} collides with a staff role or reserved name"
             )
     for pod_name, pod_spec in cfg.pods.pods.items():
-        g.add_node(pod_name, build_pod_graph(pod_name, pod_spec, staff_nodes))
+        builder = PIPELINES.get(pod_spec.pipeline) if pod_spec.pipeline else None
+        if pod_spec.pipeline and builder is None:
+            raise ValueError(
+                f"pod {pod_name!r} references unknown pipeline {pod_spec.pipeline!r}"
+            )
+        if builder is not None:
+            g.add_node(pod_name, builder(pod_name, pod_spec, staff_nodes))
+        else:
+            g.add_node(pod_name, build_pod_graph(pod_name, pod_spec, staff_nodes))
 
     nodes = {name: name for name in ("supervisor", *staff_nodes, "post-ideator")}
     entry_nodes = {**nodes, "assistant": "assistant", **{p: p for p in cfg.pods.pods}}

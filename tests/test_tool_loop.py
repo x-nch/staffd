@@ -2,7 +2,12 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 
-from staffd.staff.tool_loop import parse_tool_call, run_tool_loop
+from staffd.staff.tool_loop import (
+    looks_like_tool_call_json,
+    parse_native_tool_call,
+    parse_tool_call,
+    run_tool_loop,
+)
 
 
 @tool
@@ -57,10 +62,177 @@ def test_round_limit_never_returns_tool_json_as_answer():
     assert f"echoed {MAX_TOOL_ROUNDS - 1}" in out["result"]
 
 
-def test_invalid_args_return_error_answer():
-    model = _Scripted(['{"tool": "echo", "args": {}}'])
+def test_invalid_args_get_corrective_feedback_then_succeed():
+    model = _Scripted(['{"tool": "echo", "args": {}}', _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "invalid tool call" in m.content
+        for m in out["messages"]
+    )
+    assert any(
+        isinstance(m, HumanMessage) and "echoed hi" in m.content for m in out["messages"]
+    )
+
+
+def test_invalid_args_never_fixed_return_error_answer():
+    model = _Scripted(['{"tool": "echo", "args": {}}'] * 10)
     out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
     assert out["result"].startswith("invalid tool call:")
+    assert parse_tool_call(out["result"], frozenset({"echo"})) is None
+
+
+def test_plain_answer_after_invalid_args_is_kept():
+    model = _Scripted(['{"tool": "echo", "args": {}}', "I cannot call echo without text."])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "I cannot call echo without text."
+
+
+def test_native_xml_tool_frame_is_executed():
+    xml_frame = (
+        "<tool_call>\n"
+        "<function=echo>\n"
+        '{"text": "hi"}\n'
+        "</function>\n"
+        "</tool_call>"
+    )
+    model = _Scripted([xml_frame, "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "echoed hi" in m.content for m in out["messages"]
+    )
+    assert not any(
+        isinstance(m, HumanMessage) and "JSON form" in m.content for m in out["messages"]
+    )
+
+
+def test_unparseable_xml_frame_gets_json_correction():
+    bad_frame = "<function=echo>{oops not json}</function>"
+    model = _Scripted([bad_frame, _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage)
+        and "JSON form" in m.content
+        and "<tool_call>" in m.content
+        for m in out["messages"]
+    )
+    assert any(
+        isinstance(m, HumanMessage) and "echoed hi" in m.content for m in out["messages"]
+    )
+
+
+def test_native_xml_tool_frame_is_never_returned_as_the_answer():
+    xml_frame = '<tool_call>\n<function=echo>\n{"text": "hi"}\n</function>\n</tool_call>'
+    model = _Scripted([xml_frame] * 10)
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"].startswith("stopped after the tool-round limit")
+    assert "<function=" not in out["result"]
+
+
+def test_parse_native_function_equals_shape():
+    frame = '<function=echo>{"text": "hi"}</function>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_wrapper_same_line():
+    frame = '<tool_call><function=echo>{"text": "hi"}</function></tool_call>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_wrapper_multiline():
+    frame = "<tool_call>\n<function=echo>\n" '{"text": "hi"}\n' "</function>\n</tool_call>"
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_attribute_style():
+    frame = '<function name="echo">{"text": "hi"}</function>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_attribute_style_wrapper():
+    frame = '<tool_call><function name="echo">{"text": "hi"}</function></tool_call>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_json_style():
+    frame = '<tool_call>{"name": "echo", "arguments": {"text": "hi"}}</tool_call>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_json_style_missing_arguments_is_empty():
+    frame = "<tool_call>" '{"name": "echo"}' "</tool_call>"
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {})
+
+
+def test_parse_native_empty_body_is_empty_args():
+    frame = "<function=echo></function>"
+    assert parse_native_tool_call(frame, frozenset({"echo"})) == ("echo", {})
+
+
+def test_parse_native_tolerates_surrounding_prose():
+    text = "Sure thing!\n\n<function=echo>" '{"text": "hi"}' "</function>\nthanks"
+    assert parse_native_tool_call(text, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_parse_native_unknown_tool_returns_none():
+    frame = '<function=exec>{"command": "ls"}</function>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) is None
+
+
+def test_parse_native_invalid_json_returns_none():
+    frame = "<function=echo>{not json}</function>"
+    assert parse_native_tool_call(frame, frozenset({"echo"})) is None
+
+
+def test_parse_native_non_dict_args_returns_none():
+    frame = '<function=echo>["a", "b"]</function>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) is None
+
+
+def test_parse_native_json_style_unknown_tool_returns_none():
+    frame = '<tool_call>{"name": "exec", "arguments": {}}</tool_call>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) is None
+
+
+def test_parse_native_json_style_non_dict_arguments_returns_none():
+    frame = '<tool_call>{"name": "echo", "arguments": "nope"}</tool_call>'
+    assert parse_native_tool_call(frame, frozenset({"echo"})) is None
+
+
+def test_parse_native_skips_invalid_frame_and_keeps_looking():
+    text = '<function=exec>{"a": 1}</function> then <function=echo>{"text": "hi"}</function>'
+    assert parse_native_tool_call(text, frozenset({"echo"})) == ("echo", {"text": "hi"})
+
+
+def test_large_tool_output_is_truncated_with_marker():
+    from staffd.staff.tool_loop import MAX_TOOL_OUTPUT_CHARS, TRUNCATED_MARKER
+    from langchain_core.tools import tool
+
+    @tool
+    def flood() -> str:
+        """Return a very large output."""
+        return "x" * (MAX_TOOL_OUTPUT_CHARS * 3)
+
+    replies = iter(['{"tool": "flood", "args": {}}', "final"])
+    out = run_tool_loop(
+        lambda m: AIMessage(content=next(replies)), "sys", [], {"flood": flood}, lambda n, a: None
+    )
+    assert out["result"] == "final"
+    obs = [m.content for m in out["messages"] if isinstance(m, HumanMessage)][0]
+    assert obs.endswith(TRUNCATED_MARKER.strip())
+    assert len(obs) <= len("Tool result: ") + MAX_TOOL_OUTPUT_CHARS
+    assert obs.count("x") < MAX_TOOL_OUTPUT_CHARS * 3
+
+
+def test_truncate_tool_output_helper():
+    from staffd.staff.tool_loop import truncate_tool_output
+
+    assert truncate_tool_output("short", 100) == "short"
+    out = truncate_tool_output("a" * 50, 20)
+    assert len(out) == 20
+    assert out.endswith("[truncated]")
 
 
 def test_history_ending_on_assistant_gets_a_user_nudge():
@@ -213,3 +385,86 @@ def test_unknown_tool_is_never_returned_as_the_answer():
     out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
     assert out["result"].startswith("stopped after the tool-round limit")
     assert parse_tool_call(out["result"], frozenset({"echo"})) is None
+
+
+def test_looks_like_tool_call_json_guards():
+    assert looks_like_tool_call_json('{"tool": "echo", "args": {"text": "hi"')
+    assert looks_like_tool_call_json('{"tool": "echo", "args": {"text": "hi}')
+    assert looks_like_tool_call_json('```json\n{"tool": "echo"\n```')
+    assert looks_like_tool_call_json('```\n{"tool": "echo"\n```')
+    assert looks_like_tool_call_json('  {"tool": "echo"}  ')
+    assert not looks_like_tool_call_json("the answer is 42")
+    assert not looks_like_tool_call_json('{"foo": 1}')
+    assert not looks_like_tool_call_json("<function=echo>{}</function>")
+    assert not looks_like_tool_call_json("")
+    assert not looks_like_tool_call_json("```\nnot json\n```")
+
+
+def test_malformed_json_gets_reprompted_then_succeeds():
+    malformed = '{"tool": "echo", "args": {"text": "hi"'
+    model = _Scripted([malformed, _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "malformed tool call JSON" in m.content
+        for m in out["messages"]
+    )
+    assert any(
+        isinstance(m, HumanMessage) and "echoed hi" in m.content for m in out["messages"]
+    )
+
+
+def test_malformed_json_missing_quote_gets_reprompted():
+    malformed = '{"tool": "echo", "args": {"text": "hi}'
+    model = _Scripted([malformed, _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "malformed tool call JSON" in m.content
+        for m in out["messages"]
+    )
+
+
+def test_repeated_malformed_json_returns_error_not_raw():
+    malformed = '{"tool": "echo", "args": {"text": "hi"'
+    model = _Scripted([malformed] * 10)
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "invalid tool call: malformed JSON"
+    assert malformed not in out["result"]
+    assert parse_tool_call(out["result"], frozenset({"echo"})) is None
+    assert out["messages"][-1].content == "invalid tool call: malformed JSON"
+
+
+def test_fenced_malformed_json_never_returned_as_answer():
+    malformed = "```json\n" '{"tool": "echo", "args": {"text": "hi"\n' "```"
+    model = _Scripted([malformed] * 10)
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "invalid tool call: malformed JSON"
+    assert malformed not in out["result"]
+
+
+def test_native_xml_frame_invalid_args_gets_corrective_feedback():
+    frame = "<function=echo>{}</function>"
+    model = _Scripted([frame, _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage) and "invalid tool call" in m.content
+        for m in out["messages"]
+    )
+    assert any(
+        isinstance(m, HumanMessage) and "echoed hi" in m.content for m in out["messages"]
+    )
+
+
+def test_unknown_tool_xml_frame_gets_json_correction():
+    frame = '<function=exec>{"command": "ls"}</function>'
+    model = _Scripted([frame, _call("hi"), "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    assert any(
+        isinstance(m, HumanMessage)
+        and "JSON form" in m.content
+        and "<tool_call>" in m.content
+        for m in out["messages"]
+    )

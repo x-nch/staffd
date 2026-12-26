@@ -37,14 +37,19 @@ def opencode_dispatch_tool(
     runner: Runner | None = None,
     timeout: float = DEFAULT_TIMEOUT_S,
     max_output: int = MAX_OUTPUT,
+    allowed_agents: Iterable[str] | None = None,
 ) -> BaseTool:
     run = runner or _default_runner
+    restriction: frozenset[str] | None = (
+        frozenset(allowed_agents) if allowed_agents is not None else None
+    )
 
     @tool
     def opencode_dispatch(agent: str, prompt: str) -> str:
         """Run one allow-listed opencode agent on this Mac and return its output."""
-        if agent not in _agents:
-            available = ", ".join(sorted(_agents)) or "none"
+        effective = _agents if restriction is None else _agents & restriction
+        if agent not in effective:
+            available = ", ".join(sorted(effective)) or "none"
             raise OpencodeDenied(
                 f"opencode agent {agent!r} is not allow-listed (available: {available})"
             )

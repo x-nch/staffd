@@ -618,3 +618,17 @@ a2a:
 - **Identity and skill.** The peer sees the caller as `clientId: staffd`. `skill` is
   optional and rides in the message metadata; the peer's `default_skill` applies when it
   is omitted.
+
+## Trace capture
+
+Every model turn is recorded to the `turns` table in `state/jobs.db`
+(job id, role, model, messages, completion, tool calls, tokens, latency).
+Export for training or debugging:
+
+    python -m staffd.traces export --db <workspace>/state/jobs.db --out traces.jsonl
+    python -m staffd.traces prune --db <workspace>/state/jobs.db --days 30
+
+Retention is applied by an operator-run prune: `service.trace_retention_days: 30` in
+`config/staff.yaml` is the documented default for `--days`, and automatic pruning is a
+follow-up. Streaming runs (`/run/stream`, `/chat/stream`) are not traced yet - the trace
+context must be set inside the streaming thread.

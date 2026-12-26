@@ -31,3 +31,13 @@ def _isolate_spend():
     spend.reset()
     yield
     spend.reset()
+
+
+@pytest.fixture(autouse=True)
+def _trace_store(tmp_path):
+    """Give every test a private trace store; never the real state/jobs.db."""
+    from staffd import traces
+
+    traces.configure(tmp_path / "traces.db")
+    yield
+    traces.configure(None)

@@ -12,7 +12,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_openai import ChatOpenAI
 from pydantic import ConfigDict
 
-from . import metrics, spend
+from . import metrics, spend, traces
 from .config import ModelSpec, ModelsConfig, Provider, fallback_names
 from .routing import CircuitBreaker, ModelRouter
 
@@ -53,6 +53,24 @@ def _normalize(messages: list[BaseMessage]) -> list[dict[str, str]]:
         else:
             out.append({"role": role, "content": content})
     return out
+
+
+def _trace_messages(messages: list[BaseMessage]) -> list[dict[str, str]]:
+    return [
+        {
+            "role": _role(m),
+            "content": m.content if isinstance(m.content, str) else str(m.content),
+        }
+        for m in messages
+    ]
+
+
+def _trace_usage(reply: BaseMessage) -> dict[str, int | None]:
+    usage = getattr(reply, "usage_metadata", None) or {}
+    return {
+        "prompt_tokens": usage.get("input_tokens"),
+        "completion_tokens": usage.get("output_tokens"),
+    }
 
 
 class LlmStackChatModel(BaseChatModel):
@@ -163,7 +181,22 @@ def stream_with_resilience(
 ) -> Iterator[AIMessageChunk]:
     """Stream one model call. No retry: partial output cannot be replayed."""
     model = build_chat_model(role, cfg)
-    yield from model.stream(messages)
+    started = time.monotonic()
+    parts: list[str] = []
+    for chunk in model.stream(messages):
+        parts.append(
+            chunk.content if isinstance(chunk.content, str) else str(chunk.content)
+        )
+        yield chunk
+    spec = cfg.roles[role]
+    traces.record_turn(
+        role=role,
+        model=spec.model,
+        provider=spec.provider.value,
+        messages=_trace_messages(messages),
+        completion="".join(parts),
+        latency_ms=int((time.monotonic() - started) * 1000),
+    )
 
 
 def _invoke_with_retry(
@@ -236,6 +269,7 @@ def invoke_with_resilience(
     prompt_chars = sum(len(m.content) for m in messages if isinstance(m.content, str))
     spend.check_budget(role)
     if model is not None:
+        started = time.monotonic()
         try:
             reply = _invoke_with_retry(model, messages)
         except Exception as exc:
@@ -259,6 +293,17 @@ def invoke_with_resilience(
             _record_spend(role, cfg.roles.get(fallback), prompt_chars, reply)
         else:
             _record_spend(role, cfg.roles.get(role), prompt_chars, reply)
+        traces.record_turn(
+            role=role,
+            model=getattr(model, "model_name", None) or type(model).__name__,
+            provider=None,
+            messages=_trace_messages(messages),
+            completion=reply.content
+            if isinstance(reply.content, str)
+            else str(reply.content),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            **_trace_usage(reply),
+        )
         return reply
     router = router or ModelRouter(cfg, breaker=_BREAKER)
     chain = router.chain(role, prompt_chars=prompt_chars, env=env)
@@ -282,6 +327,7 @@ def invoke_with_resilience(
     last: Exception | None = None
     for spec in chain:
         key = router.key(spec)
+        started = time.monotonic()
         try:
             reply = _invoke_with_retry(build_model_for_spec(spec, env), messages)
         except ConfigError:
@@ -295,6 +341,17 @@ def invoke_with_resilience(
                 extra={"role": role, "endpoint": key, "error": str(exc)},
             )
             continue
+        traces.record_turn(
+            role=role,
+            model=spec.model,
+            provider=spec.provider.value,
+            messages=_trace_messages(messages),
+            completion=reply.content
+            if isinstance(reply.content, str)
+            else str(reply.content),
+            latency_ms=int((time.monotonic() - started) * 1000),
+            **_trace_usage(reply),
+        )
         router.breaker.record_success(key)
         _record_spend(role, spec, prompt_chars, reply)
         return reply

@@ -675,6 +675,53 @@ def test_resume_thread_installs_cancel_check(monkeypatch, tmp_path):
     assert app.state.store.get(job.id).status is JobStatus.cancelled
 
 
+class _TraceProbe:
+    """Stand-in graph that records the trace job id visible during invoke."""
+
+    def __init__(self) -> None:
+        self.seen: list[str | None] = []
+
+    def invoke(self, state, config=None):
+        from staffd import traces
+
+        self.seen.append(traces.current_job())
+        return {"result": "ok"}
+
+
+def test_resume_job_sets_trace_job(monkeypatch, tmp_path):
+    from staffd import traces
+    from staffd.jobs import JobStatus
+
+    probe = _TraceProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    job = app.state.store.create("t-trace-resume", "supervisor", "hi")
+    app.state.store.set_status(job.id, JobStatus.running)
+    app.state.store.set_status(job.id, JobStatus.awaiting_approval)
+
+    r = client.post(f"/jobs/{job.id}/resume", json={"decision": "yes"})
+
+    assert r.status_code == 200
+    assert probe.seen == [job.id]
+    assert traces.current_job() is None
+
+
+def test_resume_thread_sets_trace_job(monkeypatch, tmp_path):
+    from staffd import traces
+
+    probe = _TraceProbe()
+    monkeypatch.setattr("staffd.api.build_graph", lambda cfg, checkpointer: probe)
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/resume", json={"thread_id": "t-trace-thread", "decision": "yes"})
+
+    assert r.status_code == 200
+    assert probe.seen == ["api-t-trace-thread"]
+    assert traces.current_job() is None
+
+
 def _write_schedule(cfg_dir: Path, entries: list[dict]) -> None:
     (cfg_dir / "schedule.yaml").write_text(yaml.safe_dump({"schedules": entries}))
 

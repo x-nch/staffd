@@ -288,6 +288,219 @@ roles:
       - systemctl status *
       - docker ps*
       - git status*
+  market_intel:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  seo_docs:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  media:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  brand_guard:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  social:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  growth_paid:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.agents/skills/xnch-blog-publisher/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  intent_miner:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  persona_researcher:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  partner_affiliate:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  personalizer:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  sdr:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  deal_copilot:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  onboarding:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  support:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  health_upsell:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  strategist:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.xnch/chief-of-staff/tasks.md
+    - cat /Users/xnch/.xnch/chief-of-staff/commitments.md
+    - cat /Users/xnch/.xnch/chief-of-staff/inbox.md
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  finops:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.xnch/chief-of-staff/tasks.md
+    - cat /Users/xnch/.xnch/chief-of-staff/commitments.md
+    - cat /Users/xnch/.xnch/chief-of-staff/inbox.md
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
+  compliance:
+    shell_allow:
+    - git status*
+    - git log --oneline*
+    - git diff*
+    - ls *
+    - cat /Users/xnch/.xnch/chief-of-staff/*
+    - cat /Users/xnch/.xnch/chief-of-staff/tasks.md
+    - cat /Users/xnch/.xnch/chief-of-staff/commitments.md
+    - cat /Users/xnch/.xnch/chief-of-staff/inbox.md
+    write_roots:
+    - ~/.xnch/chief-of-staff/drafts
+    - ~/.xnch/chief-of-staff/briefings
+    external: []
 hosts:
   defaults:
     node-a:

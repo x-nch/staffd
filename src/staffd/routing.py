@@ -129,6 +129,8 @@ class ModelRouter:
                 continue
             seen.add(name)
             queue.extend(fallback_names(spec))
+            if req.local_only and spec.provider is Provider.cloud:
+                continue
             if not self._fits(spec, req, prompt_chars):
                 continue
             if spec.api_key_env and not env.get(spec.api_key_env):

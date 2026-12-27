@@ -1,8 +1,117 @@
 # staffd
 
-Staff daemon: a small fleet of role-based agents (supervisor, supervisor-local,
-ops, researcher, drafter, executor, reviewer) backed by configurable chat
-models.
+Staff daemon: a small fleet of role-based agents backed by configurable chat
+models. Current staff (35 in `config/staff.yaml`): supervisor, ops,
+researcher, drafter, executor, reviewer, planner, recon, fixer, architect,
+frontend, backend, ml_prompt, qa, secops, sre, post-ideator, market_intel,
+seo_docs, media, brand_guard, social, growth_paid, intent_miner,
+persona_researcher, partner_affiliate, personalizer, sdr, deal_copilot,
+onboarding, support, health_upsell, strategist, finops, compliance.
+
+## Where we paused (2026-12-26) — handoff for the next agent
+
+**Full history:** `~/.xnch/chief-of-staff/journal/2026-12-26.md`
+**Phase 3-6 plan (completed):** `docs/phase-3-6-plan.md`
+(also at `~/.xnch/chief-of-staff/docs/2026-12-26-staffd-phase-3-6-plan.md`)
+
+### Done and pushed (`origin/feat/staffd-spine` @ `04003de`)
+
+- **Phase 0 (unblock):** staffd `web_search` -> node-a SearXNG
+  (`192.168.1.10:8888`, env overrides `STAFFD_SEARXNG_URL` / `STAFFD_RAGD_URL`);
+  node-a Prometheus restarted; `qwen3-14b` loaded so the supervisor uses its
+  primary model; Gmail/Calendar OAuth re-authed; Vite kept on LAN by decision.
+  node-b llm-stack `web.searxng_url` fixed; OpenRouter key limits raised to
+  $4.00 each (account ~$9.43 of $10.00 left).
+- **OpenRouter admin + free models:** staffd `openrouter-admin` MCP (read-only
+  `or_*` tools, writes disabled) and `openrouter` toolset for supervisor/planner;
+  `free-glm` (`z-ai/glm-5.3:free`) and `nemotron`
+  (`nvidia/nemotron-3.5-lightning:free`) roles; planner prompt includes the
+  live model-route table and a free-first rule (`cost_tier 0`).
+- **Phase 1 foundations (`9302a4d`, merged with origin traces `b9c1167`):**
+  event router (`POST /events/{source}` with `(source, event_id)` dedupe);
+  CRM/deal-state (`src/staffd/crm.py`, 10 `crm_*` tools, `GET/POST /crm/deals`);
+  spend ledger + hard caps (`src/staffd/spend.py`, `/spend`, `BudgetExceeded`,
+  budget daily $1 / monthly $4 / job $0.25); pod subgraphs (`pods.py`,
+  `pod_graphs/`); `fixer` staff (nemotron -> big-pickle fallback).
+- **Phase 2 engineering pod (`04003de`):** tool loop parses native XML
+  `<tool_call>` frames and malformed tool-call JSON; 7 engineering staff in
+  `src/staffd/staff/eng.py` (`architect`, `frontend`, `backend`, `ml_prompt`,
+  `qa`, `secops`, `sre`); explicit `eng_pod` pipeline in
+  `src/staffd/pod_graphs/eng.py` (`architect -> Send(frontend, backend,
+  ml_prompt) -> qa -> secops -> sre -> reviewer`, retry cap 2, approval
+  short-circuit); `opencode_dispatch` restricted to the opencode `builder`
+  agent; approval-gated `fleet_restart` tool.
+
+### Phase 3-6 (implemented 2026-12-26, committed with this handoff)
+
+- **P0 prerequisites:** `make_eng_node(..., allow_restart=False, mcp_allow=None)`
+  + `make_staff_node` alias; `RoleRequirements.local_only` (router skips cloud
+  for local-only roles); `staffd.tools.spend` (`spend_summary`, `spend_recent`)
+  + `spend` toolset (supervisor/planner); `StaffState` keys `brand_status`,
+  `growth_attempts`, `compliance_status`, `revenue_attempts`, `cs_status`.
+- **Phase 3 Growth pod** (`src/staffd/staff/growth.py`, `pod_graphs/growth.py`):
+  `market_intel`, `seo_docs`, `media`, `brand_guard`, `social`, `growth_paid`;
+  `growth_pod.pipeline: growth`; `market_intel -> Send(seo_docs, media) ->
+  brand_guard -> social -> growth_paid`, retry cap 2 on brand FAIL.
+- **Phase 4 Revenue pod** (`src/staffd/staff/revenue.py`, `pod_graphs/revenue.py`):
+  `intent_miner`, `persona_researcher`, `partner_affiliate`, `personalizer`,
+  `sdr`, `deal_copilot`; all model roles `local_only: true` (customer PII);
+  `revenue_pod.pipeline: revenue`; `intent_miner -> Send(persona_researcher,
+  partner_affiliate) -> personalizer -> sdr -> deal_copilot`.
+- **Phase 5 CS pod** (`src/staffd/staff/cs.py`, `pod_graphs/cs.py`,
+  `tools/customer_usage.py`): `onboarding`, `support`, `health_upsell`;
+  `cs_pod.pipeline: cs`; usage data contract
+  `~/.xnch/chief-of-staff/state/customer_usage.json` (override env
+  `STAFFD_CUSTOMER_USAGE_PATH`).
+- **Phase 6 Executive & Governance:** `src/staffd/staff/exec.py` (`strategist`,
+  `finops`, `compliance`), `src/staffd/compliance.py` deterministic scanner
+  (`scan_text`, `scan_draft` for secrets/PII/policy markers).
+- **Hardening:** node-b `ragd` (:8000) and `ctxd` (:4100) now bind `127.0.0.1`
+  (unit backups `/etc/systemd/system/{ragd,ctxd}.service.bak-20261226-loopback`);
+  `config/staff.yaml` `opencode.agents` includes `builder`.
+- **Verification:** full suite **887 passed**; live staffd has 35 staff + 4 pods;
+  live smokes passed for `eng_pod`, `growth_pod`, `revenue_pod`, `cs_pod`
+  and direct `strategist` / `finops` / `compliance` runs, all cost $0.00.
+- **A pre-existing uncommitted batch** (voice v2 controls, jobs UI stream
+  tracking, doctor, web UI, skills catalog, mcp `env_allowlist`, assistant
+  persona, ...) is still unstaged. Do not revert it.
+
+### Next step
+
+Confirm the live state and review the watch-outs below:
+- `cd ~/xnchSystems/staffd && .venv/bin/pytest -q`
+- `curl -s http://127.0.0.1:4700/health` and `/agents` (expect 35 staff, 4 pods)
+- `curl -s http://127.0.0.1:8765/status` (llm-stack stack 3, ornith + qwen3-14b)
+
+### Watch-outs
+
+- OpenCode Go tokens for SubQ (`subq` role = `big-pickle` via the opencode
+  gateway) are about to expire; the user will switch to another model. No code
+  depends on the `subq` name - repoint `roles.subq` in `config/models.yaml` or
+  replace `fixer.fallback: [subq]` with `[free-glm]` / `[nemotron]`.
+- Free OpenRouter models are rate-limited (`429`) and may log prompts - never
+  send secrets or customer PII; revenue/CS/strategist/finops/compliance roles
+  use `requires.local_only: true` so the router never picks a cloud model
+  for them.
+- node-b llm-stack `reaper_lifespan` restores the persisted active stack on
+  daemon start (uncommitted change in `~/llm-stack` on node-b); after a restart
+  verify `curl -s http://127.0.0.1:8765/status` shows `active_stack 3` with
+  `ornith` + `qwen3-14b` running.
+- The opencode `builder` agent config (`~/.config/opencode/agents/builder.md`)
+  was switched to `opencode/nemotron-3.5-lightning-free` because
+  `prime-intellect/intellect-4:free` was upstream rate-limited.
+- node-a control plane `:8001` is still down (known gap); Vite dev server stays
+  on `*:5173` by user decision (API still requires `STAFFD_API_TOKEN`).
+
+### Useful commands
+
+```bash
+cd ~/xnchSystems/staffd && .venv/bin/pytest -q          # 887 passed at pause
+curl -s http://127.0.0.1:4700/health
+curl -s -H "Authorization: Bearer $STAFFD_API_TOKEN" http://127.0.0.1:4700/agents
+curl -s http://127.0.0.1:8765/status
+launchctl kickstart -k gui/$(id -u)/com.xnch.staffd   # restart staffd
+```
 
 ## Model routing
 

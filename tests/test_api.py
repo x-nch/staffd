@@ -337,7 +337,7 @@ def test_agents_lists_staff_and_opencode(monkeypatch):
     assert r.status_code == 200
     body = r.json()
     assert "supervisor" in body["staff"]
-    assert body["opencode"] == ["chief-of-staff", "night-shift"]
+    assert body["opencode"] == ["chief-of-staff", "night-shift", "builder"]
     assert {"qwen", "ornith"} <= set(body["chat_models"])
 
 

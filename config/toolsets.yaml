@@ -26,10 +26,39 @@ toolsets:
       - staffd.tools.crm:crm_log_activity
       - staffd.tools.crm:crm_list_activities
       - staffd.tools.crm:crm_add_signal
+  spend:
+    python:
+      - staffd.tools.spend:spend_summary
+      - staffd.tools.spend:spend_recent
+  research:
+    python:
+      - staffd.tools.web:web_search
+      - staffd.tools.web:rag_query
+  customer_usage:
+    python:
+      - staffd.tools.customer_usage:customer_usage
 agents:
   roles:
     recon: [pentagi]
-    supervisor: [openrouter, crm]
-    planner: [openrouter, crm]
+    supervisor: [openrouter, crm, spend]
+    planner: [openrouter, crm, spend]
     researcher: [crm]
     drafter: [crm]
+    market_intel: [research]
+    seo_docs: [research]
+    media: [research]
+    brand_guard: [research]
+    social: [research]
+    growth_paid: [research]
+    intent_miner: [research, crm]
+    persona_researcher: [research, crm]
+    partner_affiliate: [research, crm]
+    personalizer: [research, crm]
+    sdr: [crm]
+    deal_copilot: [research, crm]
+    onboarding: [crm]
+    support: [crm]
+    health_upsell: [customer_usage, crm]
+    strategist: [spend, crm, research]
+    finops: [spend, openrouter]
+    compliance: []

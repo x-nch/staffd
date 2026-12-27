@@ -8,17 +8,21 @@ from .pod_graphs import PIPELINES
 from .pods import build_pod_graph
 from .staff import (
     assistant,
+    cs,
     drafter,
     eng,
     executor,
     fixer,
+    growth,
     ops,
     planner,
     post_ideator,
     recon,
     researcher,
+    revenue,
     reviewer,
 )
+from .staff import exec as exec_staff
 from .state import StaffState
 from .supervisor import supervisor_node
 
@@ -50,6 +54,24 @@ def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledSt
         "qa": eng.qa_node,
         "secops": eng.secops_node,
         "sre": eng.sre_node,
+        "market_intel": growth.market_intel_node,
+        "seo_docs": growth.seo_docs_node,
+        "media": growth.media_node,
+        "brand_guard": growth.brand_guard_node,
+        "social": growth.social_node,
+        "growth_paid": growth.growth_paid_node,
+        "intent_miner": revenue.intent_miner_node,
+        "persona_researcher": revenue.persona_researcher_node,
+        "partner_affiliate": revenue.partner_affiliate_node,
+        "personalizer": revenue.personalizer_node,
+        "sdr": revenue.sdr_node,
+        "deal_copilot": revenue.deal_copilot_node,
+        "onboarding": cs.onboarding_node,
+        "support": cs.support_node,
+        "health_upsell": cs.health_upsell_node,
+        "strategist": exec_staff.strategist_node,
+        "finops": exec_staff.finops_node,
+        "compliance": exec_staff.compliance_node,
     }
     for name, node in staff_nodes.items():
         g.add_node(name, node)

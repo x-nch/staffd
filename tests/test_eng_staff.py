@@ -394,6 +394,86 @@ def test_sre_node_fleet_restart_parks_for_approval(monkeypatch):
     }
 
 
+def test_mcp_allow_filters_mcp_tools(monkeypatch):
+    @tool
+    def ddg__search(q: str) -> str:
+        """Search the web."""
+        return f"results for {q}"
+
+    @tool
+    def fetch__fetch(url: str) -> str:
+        """Fetch a URL."""
+        return f"fetched {url}"
+
+    @tool
+    def gmail__send_email(to: str, body: str) -> str:
+        """Send an email."""
+        return "sent"
+
+    calls: list[list[str]] = []
+    model = _scripted(
+        [
+            '{"tool": "ddg__search", "args": {"q": "x"}}',
+            "final answer",
+        ]
+    )
+
+    def fake_invoke(role, cfg, messages, **kwargs):
+        calls.append([str(m.content) for m in messages])
+        return model.invoke(messages)
+
+    monkeypatch.setattr(eng, "invoke_with_resilience", fake_invoke)
+    node = eng.make_eng_node("qa", "base prompt", mcp_allow=("ddg", "fetch"))
+    out = node(
+        {"messages": [HumanMessage("search x")]},
+        {
+            "configurable": {
+                "app_config": _make_cfg(),
+                "mcp_tools": {
+                    "ddg__search": ddg__search,
+                    "fetch__fetch": fetch__fetch,
+                    "gmail__send_email": gmail__send_email,
+                },
+            }
+        },
+    )
+
+    assert out["result"] == "final answer"
+    assert any(
+        isinstance(m, HumanMessage) and "Tool result: results for x" in m.content
+        for m in out["messages"]
+    )
+    assert len(calls) == 2
+    assert "ddg__search" in calls[1][0]
+    assert "fetch__fetch" in calls[1][0]
+    assert "gmail__send_email" not in calls[1][0]
+
+
+def test_allow_restart_controls_fleet_restart(monkeypatch):
+    prompts: list[str] = []
+    model = _scripted(["done"])
+
+    def fake_invoke(role, cfg, messages, **kwargs):
+        prompts.append(str(messages[0].content))
+        return model.invoke(messages)
+
+    monkeypatch.setattr(eng, "invoke_with_resilience", fake_invoke)
+
+    with_restart = eng.make_staff_node("sre", "base prompt", allow_restart=True)
+    with_restart(
+        {"messages": [HumanMessage("check readiness")]},
+        {"configurable": {"app_config": _make_cfg()}},
+    )
+    assert "fleet_restart" in prompts[-1]
+
+    without_restart = eng.make_staff_node("sre", "base prompt")
+    without_restart(
+        {"messages": [HumanMessage("check readiness")]},
+        {"configurable": {"app_config": _make_cfg()}},
+    )
+    assert "fleet_restart" not in prompts[-1]
+
+
 def test_build_graph_with_real_config_includes_eng_nodes():
     cfg = load_config(CONFIG_DIR)
     graph = build_graph(cfg, InMemorySaver())

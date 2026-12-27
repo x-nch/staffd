@@ -147,6 +147,160 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
+  # Growth pod (Phase 3): public marketing data only, so free cloud fallback
+  # (supervisor-local -> free-glm -> nemotron) is allowed.
+  market_intel:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  seo_docs:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  media:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  brand_guard:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  social:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  growth_paid:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  # Revenue pod (Phase 4): these roles handle customer PII (emails, contacts,
+  # CRM) -> local_only: true, so they are never sent to cloud/free OpenRouter
+  # models even as a fallback.
+  intent_miner:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  persona_researcher:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  partner_affiliate:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  personalizer:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  sdr:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  deal_copilot:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  # CS pod (Phase 5): these roles handle customer data (usage, support mail,
+  # CRM) -> local_only: true, so they are never sent to cloud/free OpenRouter
+  # models even as a fallback.
+  onboarding:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  support:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  health_upsell:
+    provider: llm-stack
+    model: ornith
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  # Executive/Governance roles (Phase 6) see business data -> local_only: true,
+  # so they are never sent to cloud/free OpenRouter models even as a fallback.
+  strategist:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  finops:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
+  compliance:
+    provider: llm-stack
+    model: qwen3-14b
+    base_url: http://127.0.0.1:8765
+    api_key_env: null
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192, local_only: true}
   # Fixer: default to the free OpenRouter Nemotron model; fall back to opencode
   # big-pickle (role subq) when the free tier is unavailable.
   fixer:

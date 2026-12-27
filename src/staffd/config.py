@@ -20,6 +20,7 @@ class Capabilities(BaseModel):
 class RoleRequirements(BaseModel):
     native_tools: bool = False
     min_context: int = 0
+    local_only: bool = False
 
 
 class ModelSpec(BaseModel):

@@ -107,6 +107,43 @@ def test_chain_native_tools_requirement():
     assert [s.base_url for s in ModelRouter(cfg).chain("a")] == ["http://b"]
 
 
+def test_chain_local_only_skips_cloud():
+    cfg = _cfg({
+        "a": _m(
+            base="http://local",
+            requires={"local_only": True},
+            fallback="free-glm",
+        ),
+        "free-glm": _m(
+            provider="cloud",
+            base="https://cloud",
+            fallback="local-fallback",
+        ),
+        "local-fallback": _m(base="http://local-fallback"),
+    })
+    chain = ModelRouter(cfg).chain("a")
+    assert [s.base_url for s in chain] == ["http://local", "http://local-fallback"]
+    assert all(s.provider.value != "cloud" for s in chain)
+
+
+def test_chain_without_local_only_keeps_cloud_fallback():
+    cfg = _cfg({
+        "a": _m(base="http://local", fallback="free-glm"),
+        "free-glm": _m(
+            provider="cloud",
+            base="https://cloud",
+            fallback="local-fallback",
+        ),
+        "local-fallback": _m(base="http://local-fallback"),
+    })
+    chain = ModelRouter(cfg).chain("a")
+    assert [s.base_url for s in chain] == [
+        "http://local",
+        "https://cloud",
+        "http://local-fallback",
+    ]
+
+
 def test_chain_unknown_role_raises():
     from staffd.models import ConfigError
     with pytest.raises(ConfigError):

@@ -223,12 +223,25 @@ def make_eng_node(
     *,
     allow_builder: bool = False,
     fleet: bool = False,
+    allow_restart: bool = False,
+    mcp_allow: tuple[str, ...] | None = None,
 ) -> Callable[[StaffState, RunnableConfig], dict]:
-    """Build a staff node for one engineering role with its tool set and validation."""
+    """Build a staff node for one role with its tool set and validation."""
 
     def node(state: StaffState, config: RunnableConfig) -> dict:
         cfg: AppConfig = config["configurable"]["app_config"]
-        mcp_tools: dict[str, BaseTool] = config["configurable"].get("mcp_tools") or {}
+        raw_mcp_tools: dict[str, BaseTool] = (
+            config["configurable"].get("mcp_tools") or {}
+        )
+        mcp_tools: dict[str, BaseTool] = (
+            {
+                name: tool
+                for name, tool in raw_mcp_tools.items()
+                if name.split("__", 1)[0] in mcp_allow
+            }
+            if mcp_allow is not None
+            else raw_mcp_tools
+        )
         configured: dict[str, BaseTool] = (
             config["configurable"].get("toolset_tools", {}).get(role, {})
         )
@@ -238,7 +251,7 @@ def make_eng_node(
         }
         if fleet:
             builtin["fleet_exec"] = fleet_exec_tool
-        if role == "sre":
+        if allow_restart:
             builtin["fleet_restart"] = fleet_restart_tool
         if allow_builder and "builder" in cfg.opencode.agents:
             builtin["opencode_dispatch"] = opencode_dispatch_tool(
@@ -257,6 +270,12 @@ def make_eng_node(
             return _validate(role, name, args)
 
         full_prompt = prompt
+        if builtin:
+            full_prompt += (
+                " Built-in tools available: " + "; ".join(
+                    f"{name} - {tool.description}" for name, tool in builtin.items()
+                )
+            )
         if mcp_tools:
             full_prompt += (
                 " You can also call these MCP tools the same JSON way: " + "; ".join(
@@ -282,13 +301,15 @@ def make_eng_node(
     return node
 
 
+make_staff_node = make_eng_node
+
 architect_node = make_eng_node("architect", ARCHITECT_PROMPT)
 frontend_node = make_eng_node("frontend", FRONTEND_PROMPT, allow_builder=True)
 backend_node = make_eng_node("backend", BACKEND_PROMPT, allow_builder=True)
 ml_prompt_node = make_eng_node("ml_prompt", ML_PROMPT_PROMPT, allow_builder=True)
 _qa_base = make_eng_node("qa", QA_PROMPT, fleet=True)
 _secops_base = make_eng_node("secops", SECOPS_PROMPT)
-sre_node = make_eng_node("sre", SRE_PROMPT, fleet=True)
+sre_node = make_eng_node("sre", SRE_PROMPT, fleet=True, allow_restart=True)
 
 _VERDICT_RE = re.compile(r"\b(PASS|FAIL)\b", re.IGNORECASE)
 

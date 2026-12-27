@@ -62,6 +62,60 @@ staff:
   sre:
     mission: Verify runtime readiness and request approval-gated service restarts.
     model_role: sre
+  market_intel:
+    mission: Research markets, competitors, pricing and trends with cited sources.
+    model_role: market_intel
+  seo_docs:
+    mission: Draft SEO and documentation content from market intel; never publish.
+    model_role: seo_docs
+  media:
+    mission: Write video, audio and visual scripts or asset briefs; never render heavy media.
+    model_role: media
+  brand_guard:
+    mission: Gate drafts for brand voice and factual consistency; verdict PASS or FAIL.
+    model_role: brand_guard
+  social:
+    mission: Draft social and community posts for human review; never post or message.
+    model_role: social
+  growth_paid:
+    mission: Analyse conversion and paid growth; draft campaigns; never touch ad accounts.
+    model_role: growth_paid
+  intent_miner:
+    mission: Find buying-intent signals (hiring, funding, tech stack) and record them in the CRM.
+    model_role: intent_miner
+  persona_researcher:
+    mission: Research prospects from public sources and produce persona notes.
+    model_role: persona_researcher
+  partner_affiliate:
+    mission: Find ecosystem, affiliate, influencer and investor partners; draft approaches.
+    model_role: partner_affiliate
+  personalizer:
+    mission: Draft hyper-personalized outreach for human approval; never send.
+    model_role: personalizer
+  sdr:
+    mission: Triage inbound, draft replies, propose calendar slots and log CRM activity.
+    model_role: sdr
+  deal_copilot:
+    mission: Support enterprise deals with demo plans, ROI models and redline notes.
+    model_role: deal_copilot
+  onboarding:
+    mission: Build onboarding checklists and first-week messages for new customers.
+    model_role: onboarding
+  support:
+    mission: Triage support mail, draft replies and log ticket activity.
+    model_role: support
+  health_upsell:
+    mission: Score customer health from usage data and suggest upsell/care actions.
+    model_role: health_upsell
+  strategist:
+    mission: Decompose goals into OKRs, priorities and resource allocation.
+    model_role: strategist
+  finops:
+    mission: Measure model spend, explain burn and recommend budget or routing changes.
+    model_role: finops
+  compliance:
+    mission: Gate outbound content for secrets, PII, policy and factual claims.
+    model_role: compliance
 workers:
   max_concurrency: 3
   job_timeout_minutes: 30
@@ -74,15 +128,18 @@ pods:
   growth_pod:
     mission: Growth, brand and demand - market intel, SEO/docs, media drafts, brand checks.
     model_role: pod_supervisor
-    members: [researcher, drafter, reviewer]
+    pipeline: growth
+    members: [market_intel, seo_docs, media, brand_guard, social, growth_paid]
   revenue_pod:
     mission: BizDev and revenue - prospect research, persona, outreach drafts, deal notes.
     model_role: pod_supervisor
-    members: [researcher, drafter]
+    pipeline: revenue
+    members: [intent_miner, persona_researcher, partner_affiliate, personalizer, sdr, deal_copilot]
   cs_pod:
     mission: Post-sale - onboarding, support triage and follow-ups.
     model_role: pod_supervisor
-    members: [ops, drafter]
+    pipeline: cs
+    members: [onboarding, support, health_upsell]
 budget:
   daily_usd: 1.00
   monthly_usd: 4.00
@@ -101,7 +158,7 @@ skills:
 #     delegate_urls:
 #       - http://127.0.0.1:4701/a2a
 opencode:
-  agents: [chief-of-staff, night-shift]   # allow-listed opencode agents the supervisor may dispatch to
+  agents: [chief-of-staff, night-shift, builder]   # allow-listed opencode agents the supervisor may dispatch to
   timeout_s: 300
 audio:
   base_url: http://127.0.0.1:8765   # llm-stack audio: whisper STT + kokoro TTS on node-b

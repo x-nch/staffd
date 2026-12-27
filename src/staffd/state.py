@@ -18,6 +18,11 @@ class StaffState(TypedDict, total=False):
     eng_attempts: int
     qa_status: str
     secops_status: str
+    brand_status: str
+    growth_attempts: int
+    compliance_status: str
+    revenue_attempts: int
+    cs_status: str
 
 
 def final_result(out: dict) -> str:

@@ -257,6 +257,10 @@ def make_eng_node(
             builtin["opencode_dispatch"] = opencode_dispatch_tool(
                 timeout=float(cfg.opencode.timeout_s),
                 allowed_agents=("builder",),
+                spend_role=role,
+                model=cfg.opencode.model,
+                price_in_per_m=cfg.opencode.price_in_per_m,
+                price_out_per_m=cfg.opencode.price_out_per_m,
             )
         tools: dict[str, BaseTool] = {**builtin, **mcp_tools}
         tools, toolset_tools = merge_toolset_tools(tools, configured)

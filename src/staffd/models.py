@@ -18,6 +18,9 @@ from .routing import CircuitBreaker, ModelRouter
 
 logger = logging.getLogger("staffd.models")
 
+CLOUD_REQUEST_TIMEOUT_S = 180.0
+CLOUD_MAX_RETRIES = 0
+
 RETRY_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 0.2
 
@@ -162,6 +165,8 @@ def build_model_for_spec(
         model=spec.model,
         base_url=spec.base_url,
         api_key=env[spec.api_key_env or "OPENAI_API_KEY"],
+        timeout=CLOUD_REQUEST_TIMEOUT_S,
+        max_retries=CLOUD_MAX_RETRIES,
     )
 
 

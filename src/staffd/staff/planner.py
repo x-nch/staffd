@@ -16,8 +16,15 @@ PROMPT = (
     "single-step, say so in one line. Save the plan first with write_draft: "
     '{"tool": "write_draft", "args": {"slug": "plan-<short-kebab-slug>", '
     '"content": "<markdown plan>", "role": "planner", "kind": "drafts"}}. '
-    "The slug must be a single filename component: no slashes, no '..'. Then reply "
-    "with the plan itself. You never take external actions."
+    "The slug must be a single filename component: no slashes, no '..'. "
+    "To use a tool, reply with ONLY a JSON object and put EVERY argument (including "
+    "\"role\") inside \"args\": "
+    '{"tool": "run_shell", "args": {"command": "<command>", "role": "planner"}} '
+    "or "
+    '{"tool": "write_draft", "args": {"slug": "plan-<short-kebab-slug>", '
+    '"content": "<markdown plan>", "role": "planner", "kind": "drafts"}}. '
+    "Never put \"role\" at the top level. Then reply with the plan itself. You never "
+    "take external actions."
 )
 
 MODEL_ROUTING_NOTE = (
@@ -53,13 +60,27 @@ def model_routing_guide(cfg: AppConfig) -> str:
     return "\n".join(lines)
 
 
+def shell_allowlist_note(cfg: AppConfig) -> str:
+    """List the planner's allowed run_shell patterns so it does not try ping/dig/etc."""
+    role_perm = cfg.permissions.roles.get("planner")
+    if role_perm is not None and role_perm.shell_allow:
+        patterns = "; ".join(role_perm.shell_allow)
+        return (
+            f"Allowed run_shell command patterns (the whole command must match one exactly; "
+            f"no chaining, pipes or redirection): {patterns}. "
+            f"If a check you want is not in this list (for example ping or dig), do NOT call "
+            f"run_shell for it - make it a step for ops or executor instead."
+        )
+    return "Allowed run_shell commands: none. Do not call run_shell; put system checks as steps for ops or executor."
+
+
 def _validate(name: str, args: dict) -> str | None:
     if name == "run_shell":
         command = args.get("command")
         if not isinstance(command, str) or not command.strip():
             return "missing or non-string 'command'"
         if args.get("role") != "planner":
-            return "'role' must be 'planner'"
+            return "'role' must be 'planner' inside the \"args\" object"
         return None
     slug = args.get("slug")
     if not isinstance(slug, str) or not slug.strip():
@@ -68,7 +89,7 @@ def _validate(name: str, args: dict) -> str | None:
     if not isinstance(content, str) or not content.strip():
         return "missing or non-string 'content'"
     if args.get("role") != "planner":
-        return "'role' must be 'planner'"
+        return "'role' must be 'planner' inside the \"args\" object"
     kind = args.get("kind", "drafts")
     if not isinstance(kind, str) or not kind.strip():
         return "non-string 'kind'"
@@ -87,7 +108,15 @@ def planner_node(state: StaffState, config: RunnableConfig) -> dict:
     tools, extra = merge_toolset_tools(
         {"write_draft": write_draft, "run_shell": run_shell}, configured
     )
-    prompt = PROMPT + "\n\n" + model_routing_guide(cfg) + "\n" + MODEL_ROUTING_NOTE
+    prompt = (
+        PROMPT
+        + "\n\n"
+        + shell_allowlist_note(cfg)
+        + "\n\n"
+        + model_routing_guide(cfg)
+        + "\n"
+        + MODEL_ROUTING_NOTE
+    )
     if extra:
         prompt += (
             " Additional tools available to you (beyond write_draft and run_shell): "

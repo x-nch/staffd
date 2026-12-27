@@ -62,7 +62,7 @@ def _make_cfg() -> AppConfig:
     )
 
 
-def test_real_config_fixer_uses_nemotron_with_big_pickle_fallback():
+def test_real_config_fixer_uses_nemotron_with_intellect_fallback():
     cfg = load_config(CONFIG_DIR)
     assert cfg.staff["fixer"].model_role == "fixer"
     role = cfg.models.roles["fixer"]
@@ -70,15 +70,16 @@ def test_real_config_fixer_uses_nemotron_with_big_pickle_fallback():
     assert role.model == "nvidia/nemotron-3.5-lightning:free"
     assert role.base_url == "https://openrouter.ai/api/v1"
     assert role.api_key_env == "OPENROUTER_API_KEY"
-    assert role.fallback == ["subq"]
+    assert role.fallback == ["intellect"]
     assert role.capabilities.cost_tier == 0
-    assert cfg.models.roles["subq"].model == "big-pickle"
+    assert cfg.models.roles["intellect"].model == "prime-intellect/intellect-4:free"
 
     env = {"OPENROUTER_API_KEY": "test", "OPENCODE_API_KEY": "test"}
     chain = ModelRouter(cfg.models, probe=lambda s: True).chain("fixer", env=env)
-    assert [(s.provider, s.model) for s in chain[:2]] == [
+    assert [(s.provider, s.model) for s in chain[:3]] == [
         (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
-        (Provider.cloud, "big-pickle"),
+        (Provider.cloud, "prime-intellect/intellect-4:free"),
+        (Provider.llm_stack, "ornith"),
     ]
 
 

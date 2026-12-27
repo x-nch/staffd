@@ -38,10 +38,18 @@ def test_real_config_exposes_free_models():
     assert free.api_key_env == "OPENROUTER_API_KEY"
     assert free.capabilities.cost_tier == 0
     assert cfg.models.roles["nemotron"].capabilities.cost_tier == 0
+    intellect = cfg.models.roles["intellect"]
+    assert intellect.model == "prime-intellect/intellect-4:free"
+    assert intellect.capabilities.cost_tier == 0
     assert cfg.models.roles["subq"].capabilities.cost_tier == 1
     assert "free-glm" in cfg.models.chat_models
     assert "nemotron" in cfg.models.chat_models
-    assert "free-glm" in (cfg.models.roles["supervisor-local"].fallback or [])
+    assert "intellect" in cfg.models.chat_models
+    # High-priority local roles fall back to nemotron -> intellect (not rate-limited GLM).
+    assert cfg.models.roles["supervisor-local"].fallback == ["nemotron", "intellect"]
+    # Low-priority roles prefer free-glm.
+    for role in ("post-ideator", "market_intel", "seo_docs", "media", "social", "growth_paid"):
+        assert cfg.models.roles[role].fallback == ["free-glm", "supervisor-local"], role
 
 
 def test_real_config_openrouter_admin_mcp_is_read_only_and_assigned():
@@ -162,8 +170,8 @@ def test_local_staff_roles_fall_back_to_free_chain():
     # the free OpenRouter models remain as fallbacks.
     assert [(s.provider, s.model) for s in chain] == [
         (Provider.llm_stack, "ornith"),
-        (Provider.cloud, "z-ai/glm-5.3:free"),
         (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
+        (Provider.cloud, "prime-intellect/intellect-4:free"),
     ]
 
 

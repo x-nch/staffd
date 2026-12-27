@@ -160,6 +160,9 @@ skills:
 opencode:
   agents: [chief-of-staff, night-shift, builder]   # allow-listed opencode agents the supervisor may dispatch to
   timeout_s: 300
+  model: opencode/nemotron-3.5-lightning-free   # spend-ledger label for opencode_dispatch (builder agent)
+  price_in_per_m: 0.0
+  price_out_per_m: 0.0
 audio:
   base_url: http://127.0.0.1:8765   # llm-stack audio: whisper STT + kokoro TTS on node-b
   timeout_s: 120

@@ -268,3 +268,12 @@ def test_prompt_too_large_raises_specific_error():
     })
     with pytest.raises(PromptTooLarge):
         invoke_with_resilience("a", cfg, [HumanMessage(content="x" * 100)])
+
+def test_cloud_role_sets_timeout_and_no_sdk_retries():
+    """Verify cloud model builds with timeout=180 and max_retries=0."""
+    m = build_chat_model('supervisor', CFG, env={'OPENAI_API_KEY': 'sk-test'})
+    assert not isinstance(m, LlmStackChatModel)
+    assert m.request_timeout == 180.0
+    assert m.max_retries == 0
+
+

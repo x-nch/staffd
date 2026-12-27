@@ -343,8 +343,10 @@ def run_tool_loop(
         if reason is not None:
             correction = HumanMessage(
                 f"Tool result: invalid tool call: {reason}. "
-                f"Fix the arguments for {name!r} and reply with the corrected JSON tool call "
-                '({"tool": "<name>", "args": {...}}), or a final answer.'
+                f"Fix the arguments for {name!r} and reply with the corrected JSON tool call: "
+                f'{{"tool": "{name}", "args": {{...}}}}. '
+                'Every argument (including "role") must be inside "args", never at the top level. '
+                "Or give a final answer."
             )
             msgs += [reply, correction]
             produced += [reply, correction]

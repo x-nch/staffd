@@ -468,3 +468,16 @@ def test_unknown_tool_xml_frame_gets_json_correction():
         and "<tool_call>" in m.content
         for m in out["messages"]
     )
+
+def test_invalid_args_correction_names_exact_tool_and_role_inside_args():
+    """Verify correction message contains the exact tool JSON and inside args note."""
+    model = _Scripted(['{"tool": "echo", "args": {}}', '{"tool": "echo", "args": {"text": "hi"}}', "final"])
+    out = run_tool_loop(model, "sys", [HumanMessage("q")], {"echo": echo}, _validate)
+    assert out["result"] == "final"
+    human_messages = [m for m in out["messages"] if isinstance(m, HumanMessage)]
+    # The correction message should contain the exact tool JSON shape
+    assert any('{"tool": "echo", "args":' in m.content for m in human_messages)
+    # And the note about role being inside "args"
+    assert any('inside "args"' in m.content for m in human_messages)
+
+

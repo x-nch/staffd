@@ -1,4 +1,5 @@
 import json
+import logging
 import secrets
 from collections.abc import Callable
 from datetime import datetime
@@ -8,13 +9,15 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import interrupt
 
-from . import trust
+from . import compliance, trust
 from .state import StaffState
 from .tools.workspace import sanitize_slug
 
 SUBAGENT_APPROVAL_REFUSED = (
     "approval not available inside a dispatched sub-run; do the action in a top-level task"
 )
+
+logger = logging.getLogger("staffd.approvals")
 
 # Runs one approved call: (tool_name, arguments) -> output text. Built by the
 # API layer; the MCP registry is only the fallback provider.
@@ -79,6 +82,32 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
     # a cancellation check, and this is the last point before any side effect.
     trust.ensure_active()
     if str(decision).strip().lower() in {"yes", "y", "approve"}:
+        # compliance scan gate: read the current draft text (may have been
+        # human-edited since parking) and scan for secrets/pii/policy markers.
+        if path.exists():
+            text = path.read_text(encoding="utf-8", errors="replace")
+        else:
+            text = ""
+        findings = compliance.scan_text(text)
+        blocking = [f for f in findings if f.startswith(("secret:", "policy:"))]
+        pii = [f for f in findings if f.startswith("pii:")]
+        if blocking:
+            mark_draft(path, f"blocked by compliance scan {datetime.now():%Y-%m-%d %H:%M}")
+            logger.warning(
+                "approval blocked by compliance scan: %s %s", pending.get("slug"), blocking
+            )
+            return {
+                "pending_approval": None,
+                "result": "blocked by compliance scan: " + "; ".join(blocking),
+                "messages": [
+                    AIMessage("blocked by compliance scan: " + "; ".join(blocking))
+                ],
+            }
+        if pii and not blocking:
+            logger.warning(
+                "approval pii findings for draft %s: %s", pending.get("slug"), pii
+            )
+        # clean draft: proceed to normal execution
         mark_draft(path, f"approved {datetime.now():%Y-%m-%d %H:%M}")
         tool = pending.get("tool")
         if not tool:
@@ -118,5 +147,6 @@ def approval_node(state: StaffState, config: RunnableConfig) -> dict:
             "result": f"approved: {pending['action']}\n\n{output}",
             "messages": [AIMessage(f"Tool result ({tool}): {output}")],
         }
+    # decision was not affirmative (no / reject)
     mark_draft(path, "rejected")
     return {"pending_approval": None, "result": f"rejected: {pending['action']}"}

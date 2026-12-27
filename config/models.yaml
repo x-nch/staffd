@@ -3,11 +3,13 @@ default_role: ops
 # its local fallback role; reusing the roles keeps one source of truth.
 # free-glm and nemotron are zero-cost OpenRouter free-tier models (rate-limited;
 # prompts may be logged by the provider - never send secrets or customer PII).
+# intellect is the OpenRouter free Prime Intellect model (rate-limited too).
 chat_models:
   qwen: supervisor
   ornith: supervisor-local
   free-glm: free-glm
   nemotron: nemotron
+  intellect: intellect
 roles:
   supervisor:
     provider: llm-stack
@@ -22,7 +24,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [free-glm]
+    fallback: [nemotron, intellect]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   # Routes work inside a pod subgraph (supervisor -> pod -> member staff).
@@ -96,7 +98,7 @@ roles:
     model: qwen3-14b
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [free-glm]
+    fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   frontend:
@@ -148,13 +150,14 @@ roles:
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   # Growth pod (Phase 3): public marketing data only, so free cloud fallback
-  # (supervisor-local -> free-glm -> nemotron) is allowed.
+  # is allowed. Low-priority draft roles prefer free-glm (good quality, but
+  # rate-limited) and then supervisor-local -> nemotron -> intellect.
   market_intel:
     provider: llm-stack
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   seo_docs:
@@ -162,7 +165,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   media:
@@ -170,7 +173,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   brand_guard:
@@ -186,7 +189,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   growth_paid:
@@ -194,7 +197,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   # Revenue pod (Phase 4): these roles handle customer PII (emails, contacts,
@@ -301,14 +304,14 @@ roles:
     fallback: [supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192, local_only: true}
-  # Fixer: default to the free OpenRouter Nemotron model; fall back to opencode
-  # big-pickle (role subq) when the free tier is unavailable.
+  # Fixer: default to the free OpenRouter Nemotron model; fall back to the free
+  # Prime Intellect model when Nemotron is rate-limited/unavailable.
   fixer:
     provider: cloud
     model: nvidia/nemotron-3.5-lightning:free
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
-    fallback: [subq]
+    fallback: [intellect]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   # node-b llama-server (:8080) is not tunneled to the Mac, so it is not a
@@ -319,9 +322,9 @@ roles:
   #     model: <local model>
   #     base_url: http://127.0.0.1:8080   # via autossh tunnel to node-b
 
-  # Big Pickle via the opencode gateway (https://opencode.ai/inference/openai/v1).
-  # Works when the free quota allows or the account is on a paid plan; conservative
-  # capability defaults until verified. Key: OPENCODE_API_KEY in secrets.env.
+  # DEPRECATED: OpenCode Go tokens for SubQ are expiring; no role falls back to
+  # this any more. Kept only so a paid model can be re-pointed here later
+  # (update model/base_url/api_key_env/price or remove this role).
   subq:
     provider: cloud
     model: big-pickle
@@ -333,9 +336,9 @@ roles:
     capabilities: {native_tools: false, context_limit: 32768, max_prompt_chars: 24000, cost_tier: 1}
     requires: {min_context: 8192}
 
-  # Free-tier reasoning on OpenRouter (cost_tier 0). Last-resort fallback for
-  # local roles when llm-stack is unavailable. Free tier may log prompts: no
-  # secrets or customer PII. Key: OPENROUTER_API_KEY.
+  # Free-tier reasoning on OpenRouter (cost_tier 0). Use for LOW-PRIORITY tasks:
+  # good quality but rate-limited (429). Free tier may log prompts: no secrets
+  # or customer PII. Key: OPENROUTER_API_KEY.
   free-glm:
     provider: cloud
     model: z-ai/glm-5.3:free
@@ -347,7 +350,8 @@ roles:
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
-  # Nemotron free tier via OpenRouter (workspace xnch-systems). Key: OPENROUTER_API_KEY.
+  # Nemotron free tier via OpenRouter (workspace xnch-systems). Default free
+  # fallback for high-priority local roles; may be rate-limited/dropped. Key: OPENROUTER_API_KEY.
   nemotron:
     provider: cloud
     model: nvidia/nemotron-3.5-lightning:free
@@ -355,8 +359,21 @@ roles:
     api_key_env: OPENROUTER_API_KEY
     price_in_per_m: 0.0
     price_out_per_m: 0.0
-    fallback: [supervisor-local]
+    fallback: [intellect]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+
+  # Prime Intellect free tier via OpenRouter. Second free fallback (may be
+  # rate-limited/dropped). Key: OPENROUTER_API_KEY.
+  intellect:
+    provider: cloud
+    model: prime-intellect/intellect-4:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 1048576, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
   post-ideator:
@@ -364,6 +381,6 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [supervisor-local]
+    fallback: [free-glm, supervisor-local]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}

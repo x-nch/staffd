@@ -89,7 +89,10 @@ class ServiceConfig(BaseModel):
 
 class OpencodeConfig(BaseModel):
     agents: list[str] = Field(default_factory=list)   # allow-listed opencode agents
+    model: str = "opencode/builder"
     timeout_s: int = 300
+    price_in_per_m: float = 0.0
+    price_out_per_m: float = 0.0
 
 
 class AudioConfig(BaseModel):

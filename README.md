@@ -8,13 +8,16 @@ seo_docs, media, brand_guard, social, growth_paid, intent_miner,
 persona_researcher, partner_affiliate, personalizer, sdr, deal_copilot,
 onboarding, support, health_upsell, strategist, finops, compliance.
 
-## Where we paused (2026-12-26) — handoff for the next agent
+## Where we paused (2026-12-27) — handoff for the next agent
 
-**Full history:** `~/.xnch/chief-of-staff/journal/2026-12-26.md`
+**Full history:** `~/.xnch/chief-of-staff/journal/2026-12-25.md`,
+`~/.xnch/chief-of-staff/journal/2026-12-26.md`
 **Phase 3-6 plan (completed):** `docs/phase-3-6-plan.md`
 (also at `~/.xnch/chief-of-staff/docs/2026-12-26-staffd-phase-3-6-plan.md`)
+**Uncommitted batches on Mac / node-a / node-b (handoff):**
+`~/.xnch/chief-of-staff/docs/2026-12-27-handoff-uncommitted-batches.md`
 
-### Done and pushed (`origin/feat/staffd-spine` @ `04003de`)
+### Done and pushed (`origin/feat/staffd-spine` @ `e2b0aa5`)
 
 - **Phase 0 (unblock):** staffd `web_search` -> node-a SearXNG
   (`192.168.1.10:8888`, env overrides `STAFFD_SEARXNG_URL` / `STAFFD_RAGD_URL`);
@@ -32,7 +35,7 @@ onboarding, support, health_upsell, strategist, finops, compliance.
   CRM/deal-state (`src/staffd/crm.py`, 10 `crm_*` tools, `GET/POST /crm/deals`);
   spend ledger + hard caps (`src/staffd/spend.py`, `/spend`, `BudgetExceeded`,
   budget daily $1 / monthly $4 / job $0.25); pod subgraphs (`pods.py`,
-  `pod_graphs/`); `fixer` staff (nemotron -> big-pickle fallback).
+  `pod_graphs/`); `fixer` staff (nemotron -> big-pickle fallback, see below for the new chain).
 - **Phase 2 engineering pod (`04003de`):** tool loop parses native XML
   `<tool_call>` frames and malformed tool-call JSON; 7 engineering staff in
   `src/staffd/staff/eng.py` (`architect`, `frontend`, `backend`, `ml_prompt`,
@@ -69,26 +72,66 @@ onboarding, support, health_upsell, strategist, finops, compliance.
 - **Hardening:** node-b `ragd` (:8000) and `ctxd` (:4100) now bind `127.0.0.1`
   (unit backups `/etc/systemd/system/{ragd,ctxd}.service.bak-20261226-loopback`);
   `config/staff.yaml` `opencode.agents` includes `builder`.
-- **Verification:** full suite **887 passed**; live staffd has 35 staff + 4 pods;
+- **Verification:** full suite **887 passed** at `e2b0aa5`; live staffd has 35 staff + 4 pods;
   live smokes passed for `eng_pod`, `growth_pod`, `revenue_pod`, `cs_pod`
   and direct `strategist` / `finops` / `compliance` runs, all cost $0.00.
 - **A pre-existing uncommitted batch** (voice v2 controls, jobs UI stream
   tracking, doctor, web UI, skills catalog, mcp `env_allowlist`, assistant
   persona, ...) is still unstaged. Do not revert it.
 
+### Added on top of `e2b0aa5` (2026-12-27)
+
+- **Model routing (`config/models.yaml`)**: new `intellect` role
+  (`prime-intellect/intellect-4:free`, OpenRouter, cost_tier 0, chat model);
+  `fixer` now `nemotron -> intellect` (no longer `subq`); high-priority local
+  roles fall back `ornith -> nemotron -> intellect` (GLM free avoided on the
+  critical path because of 429s); low-priority roles (`post-ideator`,
+  `market_intel`, `seo_docs`, `media`, `social`, `growth_paid`) fall back
+  to `free-glm` first; `subq` role marked DEPRECATED (OpenCode Go tokens
+  expiring) and unused.
+- **Compliance gate (`src/staffd/approvals.py`)**: on an affirmative approval
+  resume, the draft is scanned with `compliance.scan_text`; `secret:` and
+  `policy:` findings block execution (draft `Status: blocked by compliance
+  scan YYYY-MM-DD HH:MM`, no tool call, no receipt); `pii:` findings are logged
+  as warnings only. Tests: `tests/test_approval_compliance.py` (6 tests).
+- **Builder subprocess spend (`src/staffd/tools/opencode_dispatch.py`)**:
+  `spend.check_budget` before running and `spend.record_call` after running
+  (provider `opencode`, role = calling staff, model from `opencode.model`,
+  char-based token estimate); `OpencodeConfig` gained `model` (default
+  `opencode/builder`), `price_in_per_m`, `price_out_per_m`; `staff.yaml`
+  sets `model: opencode/nemotron-3.5-lightning-free`, prices 0.0.
+  Tests: `tests/test_opencode_dispatch.py` (+5).
+- **Planner tool-call fix (`src/staffd/staff/planner.py`,
+  `src/staffd/staff/tool_loop.py`, `src/staffd/models.py`)**: planner prompt
+  now documents BOTH tool JSON shapes with `role` inside `args`, lists the
+  planner's allowed `run_shell` patterns (dynamically from permissions.yaml) and
+  says to hand off non-allow-listed checks to ops/executor; validation says
+  `'role' must be 'planner' inside the "args" object`; invalid-tool correction
+  names the exact tool and the args rule; `ChatOpenAI` now uses
+  `timeout=180s` / `max_retries=0` so a hung free OpenRouter request cannot
+  stall a job ~18 minutes (was observed in job `01edbb46032f`).
+  Tests: `tests/test_planner.py` (+4), `tests/test_tool_loop.py` (+1),
+  `tests/test_models.py` (+1).
+- **Real data plumbing**: `~/.xnch/chief-of-staff/state/customer_usage.json`
+  created as `{"customers": []}` (no real customer data exists on the machine;
+  nothing fabricated); helper CLIs
+  `~/.xnch/chief-of-staff/bin/customer_usage.py` (list/add/remove/validate) and
+  `~/.xnch/chief-of-staff/bin/staffd_event.py` (POST /events/{source} with
+  token from secrets.env, `--dry-run`, dedupe via `--event-id`).
+- Full suite after these changes: **904 passed**.
+
 ### Next step
 
-Confirm the live state and review the watch-outs below:
-- `cd ~/xnchSystems/staffd && .venv/bin/pytest -q`
+Read the handoff doc §4. Confirm the live state:
+- `cd ~/xnchSystems/staffd && .venv/bin/pytest -q` (expect 904 passed)
 - `curl -s http://127.0.0.1:4700/health` and `/agents` (expect 35 staff, 4 pods)
 - `curl -s http://127.0.0.1:8765/status` (llm-stack stack 3, ornith + qwen3-14b)
 
 ### Watch-outs
 
-- OpenCode Go tokens for SubQ (`subq` role = `big-pickle` via the opencode
-  gateway) are about to expire; the user will switch to another model. No code
-  depends on the `subq` name - repoint `roles.subq` in `config/models.yaml` or
-  replace `fixer.fallback: [subq]` with `[free-glm]` / `[nemotron]`.
+- OpenCode Go tokens for SubQ are expiring; the `subq` role is deprecated and
+  unused. Use the free chain (`nemotron` -> `intellect`, and `free-glm` for
+  low-priority tasks) or repoint `roles.subq` in `config/models.yaml`.
 - Free OpenRouter models are rate-limited (`429`) and may log prompts - never
   send secrets or customer PII; revenue/CS/strategist/finops/compliance roles
   use `requires.local_only: true` so the router never picks a cloud model
@@ -106,7 +149,7 @@ Confirm the live state and review the watch-outs below:
 ### Useful commands
 
 ```bash
-cd ~/xnchSystems/staffd && .venv/bin/pytest -q          # 887 passed at pause
+cd ~/xnchSystems/staffd && .venv/bin/pytest -q          # 904 passed at pause
 curl -s http://127.0.0.1:4700/health
 curl -s -H "Authorization: Bearer $STAFFD_API_TOKEN" http://127.0.0.1:4700/agents
 curl -s http://127.0.0.1:8765/status

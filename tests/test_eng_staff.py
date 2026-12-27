@@ -148,7 +148,7 @@ def test_real_config_has_eng_staff_models_and_pod_members():
         assert spec.capabilities.cost_tier == 0
         assert spec.requires.min_context == 8192
     assert cfg.models.roles["architect"].model == "qwen3-14b"
-    assert cfg.models.roles["architect"].fallback == ["free-glm"]
+    assert cfg.models.roles["architect"].fallback == ["supervisor-local"]
     for role in ENG_ROLES[1:]:
         assert cfg.models.roles[role].model == "ornith"
         assert cfg.models.roles[role].fallback == ["supervisor-local"]
@@ -339,7 +339,16 @@ def test_builder_tool_only_exposed_when_builder_allow_listed(monkeypatch):
         {"configurable": {"app_config": _make_cfg(opencode_agents=["builder"])}},
     )
     assert out["result"] == "changed src/x.ts"
-    assert factories == [{"timeout": 30.0, "allowed_agents": ("builder",)}]
+    assert factories == [
+        {
+            "timeout": 30.0,
+            "allowed_agents": ("builder",),
+            "spend_role": "frontend",
+            "model": "opencode/builder",
+            "price_in_per_m": 0.0,
+            "price_out_per_m": 0.0,
+        }
+    ]
     assert any(
         isinstance(m, HumanMessage) and "ran builder: edit src/x.ts" in m.content
         for m in out["messages"]

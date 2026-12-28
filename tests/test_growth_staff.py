@@ -97,18 +97,45 @@ def test_real_config_has_growth_staff_models_and_pod_members():
         assert cfg.staff[role].mission == EXPECTED_MISSIONS[role]
         assert role in cfg.models.roles
         spec = cfg.models.roles[role]
-        assert spec.provider is Provider.llm_stack
-        assert spec.model == "ornith"
-        assert spec.base_url == "http://127.0.0.1:8765"
-        assert spec.api_key_env is None
-        assert spec.capabilities.native_tools is False
-        assert spec.capabilities.context_limit == 65536
-        assert spec.capabilities.max_prompt_chars == 48000
-        assert spec.capabilities.cost_tier == 0
-        if role == "brand_guard":
+        if role in ("seo_docs", "media", "social"):
+            # GLM-primary draft roles (promoted in WP1)
+            assert spec.provider is Provider.cloud
+            assert spec.model == "z-ai/glm-5.3:free"
+            assert spec.base_url == "https://openrouter.ai/api/v1"
+            assert spec.api_key_env == "OPENROUTER_API_KEY"
             assert spec.fallback == ["supervisor-local"]
+            assert spec.capabilities.context_limit == 131072
+            assert spec.capabilities.max_prompt_chars == 48000
+            assert spec.capabilities.cost_tier == 0
+            assert spec.requires.min_context == 8192
+        elif role in ("market_intel", "growth_paid"):
+            # unchanged: llm-stack/ornith with free-glm fallback
+            assert spec.provider is Provider.llm_stack
+            assert spec.model == "ornith"
+            assert spec.base_url == "http://127.0.0.1:8765"
+            assert spec.api_key_env is None
+            assert spec.capabilities.native_tools is False
+            assert spec.capabilities.context_limit == 65536
+            assert spec.capabilities.max_prompt_chars == 48000
+            assert spec.capabilities.cost_tier == 0
+            if role == "brand_guard":
+                assert spec.fallback == ["supervisor-local"]
+            else:
+                assert spec.fallback == ["free-glm", "supervisor-local"]
         else:
-            assert spec.fallback == ["free-glm", "supervisor-local"]
+            # fallback for any other growth role addition
+            assert spec.provider is Provider.llm_stack
+            assert spec.model == "ornith"
+            assert spec.base_url == "http://127.0.0.1:8765"
+            assert spec.api_key_env is None
+            assert spec.capabilities.native_tools is False
+            assert spec.capabilities.context_limit == 65536
+            assert spec.capabilities.max_prompt_chars == 48000
+            assert spec.capabilities.cost_tier == 0
+            if role == "brand_guard":
+                assert spec.fallback == ["supervisor-local"]
+            else:
+                assert spec.fallback == ["free-glm", "supervisor-local"]
         assert spec.requires.min_context == 8192
     assert set(cfg.pods.pods["growth_pod"].members) == set(GROWTH_ROLES)
     assert cfg.pods.pods["growth_pod"].members == list(GROWTH_ROLES)

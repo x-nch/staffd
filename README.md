@@ -8,16 +8,19 @@ seo_docs, media, brand_guard, social, growth_paid, intent_miner,
 persona_researcher, partner_affiliate, personalizer, sdr, deal_copilot,
 onboarding, support, health_upsell, strategist, finops, compliance.
 
-## Where we paused (2026-12-27) — handoff for the next agent
+## Where we paused (2026-12-28) — handoff for the next agent
 
 **Full history:** `~/.xnch/chief-of-staff/journal/2026-12-25.md`,
-`~/.xnch/chief-of-staff/journal/2026-12-26.md`
+`2026-12-26.md`, `2026-12-27.md`, `2026-12-28.md`
+(under `~/.xnch/chief-of-staff/journal/`)
 **Phase 3-6 plan (completed):** `docs/phase-3-6-plan.md`
 (also at `~/.xnch/chief-of-staff/docs/2026-12-26-staffd-phase-3-6-plan.md`)
 **Uncommitted batches on Mac / node-a / node-b (handoff):**
 `~/.xnch/chief-of-staff/docs/2026-12-27-handoff-uncommitted-batches.md`
+**Multi-provider free sources (what they are / how to use in staffd):**
+`~/.xnch/chief-of-staff/docs/2026-12-28-multi-provider-free-sources-in-staffd.md`
 
-### Done and pushed (`origin/feat/staffd-spine` @ `e2b0aa5`)
+### Done and pushed (`origin/feat/staffd-spine` @ `ab6015a`; Phase 0-6 in `e2b0aa5` and earlier)
 
 - **Phase 0 (unblock):** staffd `web_search` -> node-a SearXNG
   (`192.168.1.10:8888`, env overrides `STAFFD_SEARXNG_URL` / `STAFFD_RAGD_URL`);
@@ -118,12 +121,26 @@ onboarding, support, health_upsell, strategist, finops, compliance.
   `~/.xnch/chief-of-staff/bin/customer_usage.py` (list/add/remove/validate) and
   `~/.xnch/chief-of-staff/bin/staffd_event.py` (POST /events/{source} with
   token from secrets.env, `--dry-run`, dedupe via `--event-id`).
-- Full suite after these changes: **904 passed**.
+- **GLM-primary draft roles (2026-12-27)**:
+  `post-ideator`, `seo_docs`, `media`, `social` are now GLM-primary
+  (`z-ai/glm-5.3:free`, `fallback: [supervisor-local]`, `max_prompt_chars:
+  48000`, `cost_tier: 0`), with chain `glm -> ornith -> nemotron -> intellect`.
+  `market_intel`, `growth_paid`, `brand_guard`, all critical-path/tool-loop/gate
+  roles and all `local_only` PII roles are unchanged. Plan + CoS review:
+  `~/.xnch/chief-of-staff/drafts/2026-12-27-glm-free-staffd-plan.md`.
+  Tests: `tests/test_glm_primary.py` (new, 4), `tests/test_free_models.py`,
+  `tests/test_growth_staff.py` updated.
+- **Multi-provider free sources (read-only note)**:
+  `~/.xnch/chief-of-staff/docs/2026-12-28-multi-provider-free-sources-in-staffd.md`
+  explains Groq/Gemini/Cloudflare/Cerebras/Mistral sources, their status, and how
+  they could be wired into staffd (`config/models.yaml` roles) - currently staffd
+  does NOT use them.
+- Full suite after these changes: **911 passed**.
 
 ### Next step
 
 Read the handoff doc §4. Confirm the live state:
-- `cd ~/xnchSystems/staffd && .venv/bin/pytest -q` (expect 904 passed)
+- `cd ~/xnchSystems/staffd && .venv/bin/pytest -q` (expect 911 passed)
 - `curl -s http://127.0.0.1:4700/health` and `/agents` (expect 35 staff, 4 pods)
 - `curl -s http://127.0.0.1:8765/status` (llm-stack stack 3, ornith + qwen3-14b)
 
@@ -149,7 +166,7 @@ Read the handoff doc §4. Confirm the live state:
 ### Useful commands
 
 ```bash
-cd ~/xnchSystems/staffd && .venv/bin/pytest -q          # 904 passed at pause
+cd ~/xnchSystems/staffd && .venv/bin/pytest -q          # 911 passed at pause
 curl -s http://127.0.0.1:4700/health
 curl -s -H "Authorization: Bearer $STAFFD_API_TOKEN" http://127.0.0.1:4700/agents
 curl -s http://127.0.0.1:8765/status
@@ -196,6 +213,19 @@ is probed at `GET {base_url}/health`. From the Mac the only reachable chat
 endpoint is llm-stack at `http://127.0.0.1:8765`. node-b's llama-server (`:8080`)
 is not tunneled to the Mac, so do not add it as a live endpoint - leave it
 commented out in `models.yaml` until a tunnel exists.
+
+**GLM-primary draft roles (2026-12-27).** `post-ideator`, `seo_docs`, `media` and
+`social` route to the free OpenRouter GLM model (`z-ai/glm-5.3:free`) first, with the
+fallback chain `glm -> ornith -> nemotron -> intellect`. GLM free has the best prose
+quality among the free models but is rate-limited (429) and slow (~48 s), so it is used
+only for non-PII, human-reviewed prose drafts; a 429 or an open circuit degrades the run
+to the local model instead of failing it. Critical-path, tool-loop and gate roles
+(`supervisor`, `planner`, `architect`, `ops`, `executor`, `reviewer`, `brand_guard`,
+`qa`, `secops`, `sre`, `frontend`, `backend`, `ml_prompt`, `fixer`, `market_intel`,
+`growth_paid`) keep local-first chains. PII roles (revenue pod, CS pod, `strategist`,
+`finops`, `compliance`) are `requires.local_only: true` and never use any cloud model.
+The `free-glm` chat alias (`POST /chat` with `"agent": "free-glm"`) also uses GLM
+directly; free-tier prompts may be logged, so never paste secrets or customer data.
 
 ## Agentic mode
 

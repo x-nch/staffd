@@ -161,20 +161,26 @@ roles:
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   seo_docs:
-    provider: llm-stack
-    model: ornith
-    base_url: http://127.0.0.1:8765
-    api_key_env: null
-    fallback: [free-glm, supervisor-local]
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    # GLM-primary draft role (identical to post-ideator)
+    provider: cloud
+    model: z-ai/glm-5.3:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   media:
-    provider: llm-stack
-    model: ornith
-    base_url: http://127.0.0.1:8765
-    api_key_env: null
-    fallback: [free-glm, supervisor-local]
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    # GLM-primary draft role (identical to post-ideator)
+    provider: cloud
+    model: z-ai/glm-5.3:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   brand_guard:
     provider: llm-stack
@@ -185,12 +191,15 @@ roles:
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   social:
-    provider: llm-stack
-    model: ornith
-    base_url: http://127.0.0.1:8765
-    api_key_env: null
-    fallback: [free-glm, supervisor-local]
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 48000, cost_tier: 0}
+    # GLM-primary draft role (identical to post-ideator)
+    provider: cloud
+    model: z-ai/glm-5.3:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
   growth_paid:
     provider: llm-stack
@@ -376,11 +385,17 @@ roles:
     capabilities: {native_tools: false, context_limit: 1048576, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
+# GLM-primary draft roles (2026-12-27): best free quality for non-PII,
+# human-reviewed prose drafts; rate-limited (429) and slow (~48s) - chain
+# degrades to local ornith then nemotron/intellect. Free tier may log prompts:
+# public marketing content only.
   post-ideator:
-    provider: llm-stack
-    model: ornith
-    base_url: http://127.0.0.1:8765
-    api_key_env: null
-    fallback: [free-glm, supervisor-local]
-    capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
+    provider: cloud
+    model: z-ai/glm-5.3:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}

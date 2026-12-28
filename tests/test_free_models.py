@@ -47,8 +47,20 @@ def test_real_config_exposes_free_models():
     assert "intellect" in cfg.models.chat_models
     # High-priority local roles fall back to nemotron -> intellect (not rate-limited GLM).
     assert cfg.models.roles["supervisor-local"].fallback == ["nemotron", "intellect"]
-    # Low-priority roles prefer free-glm.
-    for role in ("post-ideator", "market_intel", "seo_docs", "media", "social", "growth_paid"):
+    # GLM-primary draft roles: provider cloud, model z-ai/glm-5.3:free, etc.
+    for role in ("post-ideator", "seo_docs", "media", "social"):
+        cfg_role = cfg.models.roles[role]
+        assert cfg_role.provider is Provider.cloud, f"{role}: provider"
+        assert cfg_role.model == "z-ai/glm-5.3:free", f"{role}: model"
+        assert cfg_role.base_url == "https://openrouter.ai/api/v1", f"{role}: base_url"
+        assert cfg_role.api_key_env == "OPENROUTER_API_KEY", f"{role}: api_key_env"
+        assert cfg_role.fallback == ["supervisor-local"], f"{role}: fallback"
+        assert cfg_role.capabilities.cost_tier == 0, f"{role}: cost_tier"
+        assert cfg_role.capabilities.context_limit == 131072, f"{role}: context_limit"
+        assert cfg_role.capabilities.max_prompt_chars == 48000, f"{role}: max_prompt_chars"
+
+    # Fallback-only roles: still free-glm + supervisor-local
+    for role in ("market_intel", "growth_paid"):
         assert cfg.models.roles[role].fallback == ["free-glm", "supervisor-local"], role
 
 

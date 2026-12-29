@@ -45,8 +45,8 @@ def test_real_config_exposes_free_models():
     assert "free-glm" in cfg.models.chat_models
     assert "nemotron" in cfg.models.chat_models
     assert "intellect" in cfg.models.chat_models
-    # High-priority local roles fall back to nemotron -> intellect (not rate-limited GLM).
-    assert cfg.models.roles["supervisor-local"].fallback == ["nemotron", "intellect"]
+    # High-priority local roles fall back to nemotron (head of the free ladder).
+    assert cfg.models.roles["supervisor-local"].fallback == ["nemotron"]
     # GLM-primary draft roles: provider cloud, model z-ai/glm-5.3:free, etc.
     for role in ("post-ideator", "seo_docs", "media", "social"):
         cfg_role = cfg.models.roles[role]
@@ -177,13 +177,20 @@ def test_local_staff_roles_fall_back_to_free_chain():
     for role in ("ops", "researcher", "drafter", "executor", "reviewer"):
         assert "supervisor-local" in (cfg.models.roles[role].fallback or []), role
     router = ModelRouter(cfg.models, probe=lambda s: False)
-    chain = router.chain("ops")
+    env = {"OPENROUTER_API_KEY": "test", "OPENCODE_API_KEY": "test"}
+    chain = router.chain("ops", env=env)
     # supervisor-local aliases the same llm-stack ornith endpoint (deduped), then
-    # the free OpenRouter models remain as fallbacks.
+    # the free OpenRouter ladder, then the OpenCode Go tier.
     assert [(s.provider, s.model) for s in chain] == [
         (Provider.llm_stack, "ornith"),
         (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
+        (Provider.cloud, "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        (Provider.cloud, "google/gemma-4-31b-it:free"),
+        (Provider.cloud, "recursive/flint-v1.1:free"),
         (Provider.cloud, "prime-intellect/intellect-4:free"),
+        (Provider.cloud, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+        (Provider.cloud, "scaledown/toolcall:free"),
+        (Provider.cloud, "opencode-go/deepseek-v4-pro"),
     ]
 
 

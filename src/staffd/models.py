@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timezone
 from collections.abc import Iterator
 from typing import Any
 
@@ -338,7 +339,13 @@ def invoke_with_resilience(
         except ConfigError:
             raise
         except Exception as exc:
-            router.breaker.record_failure(key)
+            router.breaker.record_failure(
+                key,
+                model=spec.model,
+                latency_ms=int((time.monotonic() - started) * 1000),
+                reason=str(exc)[:200],
+                at=datetime.now(timezone.utc).isoformat(),
+            )
             metrics.MODEL_FAILURES.inc(endpoint=key)
             last = exc
             logger.warning(

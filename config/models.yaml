@@ -10,6 +10,7 @@ chat_models:
   free-glm: free-glm
   nemotron: nemotron
   intellect: intellect
+  deepseek: deepseek
 roles:
   supervisor:
     provider: llm-stack
@@ -24,7 +25,7 @@ roles:
     model: ornith
     base_url: http://127.0.0.1:8765
     api_key_env: null
-    fallback: [nemotron, intellect]
+    fallback: [nemotron]
     capabilities: {native_tools: false, context_limit: 65536, max_prompt_chars: 24000}
     requires: {min_context: 8192}
   # Routes work inside a pod subgraph (supervisor -> pod -> member staff).
@@ -368,7 +369,7 @@ roles:
     api_key_env: OPENROUTER_API_KEY
     price_in_per_m: 0.0
     price_out_per_m: 0.0
-    fallback: [intellect]
+    fallback: [nemotron-ultra]
     capabilities: {native_tools: false, context_limit: 131072, max_prompt_chars: 48000, cost_tier: 0}
     requires: {min_context: 8192}
 
@@ -381,8 +382,75 @@ roles:
     api_key_env: OPENROUTER_API_KEY
     price_in_per_m: 0.0
     price_out_per_m: 0.0
-    fallback: [supervisor-local]
+    fallback: [nemotron-reasoning]
     capabilities: {native_tools: false, context_limit: 1048576, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+
+  # Extended free OpenRouter ladder (2026-12-28): strongest general models first,
+  # niche (reasoning / tool-call) last, then the paid OpenCode Go tier. Free
+  # tier may log prompts and 429 - never route PII/local_only roles here.
+  nemotron-ultra:
+    provider: cloud
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [gemma4]
+    capabilities: {native_tools: false, context_limit: 1000000, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  gemma4:
+    provider: cloud
+    model: google/gemma-4-31b-it:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [flint]
+    capabilities: {native_tools: false, context_limit: 262144, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  flint:
+    provider: cloud
+    model: recursive/flint-v1.1:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [intellect]
+    capabilities: {native_tools: false, context_limit: 262144, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  nemotron-reasoning:
+    provider: cloud
+    model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [toolcall-free]
+    capabilities: {native_tools: false, context_limit: 262144, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  toolcall-free:
+    provider: cloud
+    model: scaledown/toolcall:free
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [deepseek]
+    capabilities: {native_tools: false, context_limit: 1000000, max_prompt_chars: 48000, cost_tier: 0}
+    requires: {min_context: 8192}
+  # DeepSeek V4 Pro via the OpenCode Go subscription (cost_tier 1: consumes Go
+  # quota, not free OpenRouter). Strong frontier fallback after the free tier.
+  # Live-verified 2026-12-28.
+  deepseek:
+    provider: cloud
+    model: opencode-go/deepseek-v4-pro
+    base_url: https://opencode.ai/inference/openai/v1
+    api_key_env: OPENCODE_API_KEY
+    price_in_per_m: 0.0
+    price_out_per_m: 0.0
+    fallback: [supervisor-local]
+    capabilities: {native_tools: false, context_limit: 1048576, max_prompt_chars: 48000, cost_tier: 1}
     requires: {min_context: 8192}
 
 # GLM-primary draft roles (2026-12-27): best free quality for non-PII,

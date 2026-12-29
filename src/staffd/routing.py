@@ -25,6 +25,8 @@ class CircuitBreaker:
         self._clock = clock
         self._failures: dict[str, int] = {}
         self._opened_at: dict[str, float] = {}
+        self._calls: dict[str, int] = {}
+        self._last_failures: dict[str, list[dict]] = {}
         self._lock = threading.Lock()
 
     def allow(self, key: str) -> bool:
@@ -39,15 +41,62 @@ class CircuitBreaker:
 
     def record_success(self, key: str) -> None:
         with self._lock:
+            self._calls[key] = self._calls.get(key, 0) + 1
             self._failures.pop(key, None)
             self._opened_at.pop(key, None)
 
-    def record_failure(self, key: str) -> None:
+    def record_failure(
+        self,
+        key: str,
+        *,
+        model: str | None = None,
+        latency_ms: int | None = None,
+        reason: str | None = None,
+        at: str | None = None,
+    ) -> None:
         with self._lock:
             n = self._failures.get(key, 0) + 1
             self._failures[key] = n
             if n >= self._threshold:
                 self._opened_at[key] = self._clock()
+            self._calls[key] = self._calls.get(key, 0) + 1
+            entry = {"model": model, "latency_ms": latency_ms, "reason": reason, "at": at}
+            lst = self._last_failures.setdefault(key, [])
+            lst.append(entry)
+            if len(lst) > 3:
+                del lst[: len(lst) - 3]
+
+    def snapshot(self) -> list[dict]:
+        """Current breaker state per key, one entry per known key."""
+        with self._lock:
+            keys = sorted({*self._calls, *self._failures, *self._opened_at})
+            now = self._clock()
+            out: list[dict] = []
+            for key in keys:
+                parts = key.split(":")
+                opened = self._opened_at.get(key)
+                if opened is None:
+                    state = "closed"
+                    remaining = 0.0
+                elif now - opened < self._cooldown:
+                    state = "open"
+                    remaining = max(0.0, self._cooldown - (now - opened))
+                else:
+                    state = "half-open"
+                    remaining = 0.0
+                out.append(
+                    {
+                        "key": key,
+                        "provider": parts[0] if parts else "",
+                        "model": parts[-1] if parts else "",
+                        "state": state,
+                        "failures": self._failures.get(key, 0),
+                        "calls": self._calls.get(key, 0),
+                        "cooldown_remaining_s": remaining,
+                        "last_failures": list(self._last_failures.get(key, [])),
+                    }
+                )
+            return out
 
 
 def probe_healthy(
@@ -141,7 +190,7 @@ class ModelRouter:
             if not self.breaker.allow(key):
                 continue
             if self.breaker.is_open(key) and not self._probe_ok(spec):
-                self.breaker.record_failure(key)
+                self.breaker.record_failure(key, model=spec.model, reason="health probe failed")
                 continue
             seen_keys.add(key)
             out.append(spec)

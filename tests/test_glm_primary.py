@@ -31,7 +31,13 @@ def test_glm_primary_chain_order(role):
         (Provider.cloud, "z-ai/glm-5.3:free"),
         (Provider.llm_stack, "ornith"),
         (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
+        (Provider.cloud, "nvidia/nemotron-3-ultra-550b-a55b:free"),
+        (Provider.cloud, "google/gemma-4-31b-it:free"),
+        (Provider.cloud, "recursive/flint-v1.1:free"),
         (Provider.cloud, "prime-intellect/intellect-4:free"),
+        (Provider.cloud, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"),
+        (Provider.cloud, "scaledown/toolcall:free"),
+        (Provider.cloud, "opencode-go/deepseek-v4-pro"),
     ]
     assert [(s.provider, s.model) for s in chain] == expected
 

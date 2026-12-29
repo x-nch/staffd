@@ -92,6 +92,16 @@ class TraceStore:
         with self._conn() as conn:
             yield from conn.execute(sql, args)
 
+    def turns_for(self, job_id: str) -> list[dict]:
+        """All model turns for one job, oldest first (by the per-job ``turn`` counter)."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT turn, role, model, provider, completion, tool_calls, "
+                "latency_ms, created_at FROM turns WHERE job_id = ? ORDER BY turn",
+                (job_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def count(self) -> int:
         with self._conn() as conn:
             return conn.execute("SELECT COUNT(*) FROM turns").fetchone()[0]

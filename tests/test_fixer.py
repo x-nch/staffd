@@ -76,10 +76,9 @@ def test_real_config_fixer_uses_nemotron_with_intellect_fallback():
 
     env = {"OPENROUTER_API_KEY": "test", "OPENCODE_API_KEY": "test"}
     chain = ModelRouter(cfg.models, probe=lambda s: True).chain("fixer", env=env)
-    assert [(s.provider, s.model) for s in chain[:3]] == [
+    assert [(s.provider, s.model) for s in chain[:2]] == [
         (Provider.cloud, "nvidia/nemotron-3.5-lightning:free"),
         (Provider.cloud, "prime-intellect/intellect-4:free"),
-        (Provider.llm_stack, "ornith"),
     ]
 
 

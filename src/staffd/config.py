@@ -172,6 +172,9 @@ class McpServerSpec(BaseModel):
     name: str
     command: list[str]
     env: dict[str, str] = Field(default_factory=dict)
+    # Extra parent environment variable names this server may inherit, on top
+    # of the built-in minimal allowlist (see staffd.mcp.client). None = default.
+    env_allowlist: list[str] | None = None
     enabled: bool = True
     read_only_tools: list[str] = Field(default_factory=list)
     approval_tools: list[str] = Field(default_factory=lambda: ["*"])

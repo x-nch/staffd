@@ -151,6 +151,94 @@ def test_chat_opencode_backend_is_sync_only_and_allow_listed(monkeypatch, tmp_pa
     assert "not allow-listed" in r.json()["detail"]
 
 
+def test_chat_ephemeral_runs_without_persisting(monkeypatch, tmp_path):
+    from staffd import staff, supervisor
+
+    _patch_invoke(monkeypatch, supervisor, _scripted(["ops", "FINISH"]))
+    _patch_invoke(monkeypatch, staff.ops, _scripted(["all services up"]))
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={
+        "thread_id": "eph-1", "message": "check services",
+        "mode": "sync", "ephemeral": True,
+    })
+    assert r.status_code == 200
+    assert r.json() == {
+        "thread_id": "eph-1", "result": "all services up", "ephemeral": True,
+    }
+    assert client.get("/threads/eph-1/messages").json()["messages"] == []
+
+
+def test_chat_ephemeral_forces_sync_and_rejects_background(monkeypatch, tmp_path):
+    from staffd import staff, supervisor
+
+    _patch_invoke(monkeypatch, supervisor, _scripted(["ops", "FINISH"]))
+    _patch_invoke(monkeypatch, staff.ops, _scripted(["all services up"]))
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={
+        "thread_id": "eph-2", "message": "check services", "ephemeral": True,
+    })
+    assert r.status_code == 200
+    assert r.json() == {
+        "thread_id": "eph-2", "result": "all services up", "ephemeral": True,
+    }
+    assert client.get("/threads/eph-2/messages").json()["messages"] == []
+
+    r = client.post("/chat", json={
+        "thread_id": "eph-3", "message": "check services",
+        "mode": "background", "ephemeral": True,
+    })
+    assert r.status_code == 400
+    assert "sync" in r.json()["detail"]
+    assert client.get("/threads/eph-3/messages").json()["messages"] == []
+
+
+def test_chat_ephemeral_approval_returns_clean_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        "staffd.api.build_graph", lambda cfg, checkpointer: _approval_graph(checkpointer)
+    )
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    r = client.post("/chat", json={
+        "thread_id": "eph-4", "message": "send reply",
+        "mode": "sync", "ephemeral": True,
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["thread_id"] == "eph-4"
+    assert body["ephemeral"] is True
+    assert "approval not available in ephemeral mode" in body["result"]
+    assert "interrupt" not in body
+    drafts = tmp_path / "workspace" / "drafts"
+    assert not drafts.exists() or list(drafts.iterdir()) == []
+    assert client.get("/threads/eph-4/messages").json()["messages"] == []
+
+
+def test_chat_non_ephemeral_unchanged(monkeypatch, tmp_path):
+    from staffd import staff, supervisor
+
+    _patch_invoke(monkeypatch, supervisor, _scripted(["ops", "FINISH"]))
+    _patch_invoke(monkeypatch, staff.ops, _scripted(["all services up"]))
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+
+    plain = client.post("/chat", json={
+        "thread_id": "c-plain", "message": "check services", "mode": "sync",
+    })
+    explicit = client.post("/chat", json={
+        "thread_id": "c-explicit", "message": "check services",
+        "mode": "sync", "ephemeral": False,
+    })
+    assert plain.status_code == explicit.status_code == 200
+    assert plain.json() == {"thread_id": "c-plain", "result": "all services up"}
+    assert explicit.json() == {"thread_id": "c-explicit", "result": "all services up"}
+    assert client.get("/threads/c-explicit/messages").json()["messages"]
+
+
 def test_chat_stream_emits_token_events(monkeypatch, tmp_path):
     from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
     from langchain_core.messages import AIMessage
@@ -187,11 +275,15 @@ def test_voice_state_and_control_roundtrip(tmp_path):
     client = TestClient(app)
     state_dir = Path(app.state.config.staff["ops"].workspace) / "state"
 
-    assert client.get("/voice/state").json() == {"state": "stopped"}
+    assert client.get("/voice/state").json() == {"state": "stopped", "control": {}}
 
     r = client.post("/voice/control", json={"muted": True})
     assert r.json() == {"muted": True}
-    assert json.loads((state_dir / "voice-control.json").read_text()) == {"muted": True}
+    r = client.post("/voice/control", json={"vad": False, "wake": "hey staffd"})
+    assert r.json() == {"muted": True, "vad": False, "wake": "hey staffd"}
+    assert json.loads((state_dir / "voice-control.json").read_text()) == {
+        "muted": True, "vad": False, "wake": "hey staffd",
+    }
 
     state_dir.mkdir(parents=True, exist_ok=True)
     (state_dir / "voice-state.json").write_text(
@@ -200,6 +292,7 @@ def test_voice_state_and_control_roundtrip(tmp_path):
     body = client.get("/voice/state").json()
     assert body["state"] == "listening"
     assert body["last_transcript"] == "hi"
+    assert body["control"] == {"muted": True, "vad": False, "wake": "hey staffd"}
 
 
 def test_cors_preflight_only_for_configured_origins(monkeypatch, tmp_path):
@@ -474,6 +567,14 @@ def test_run_stream_emits_agent_tool_and_final_events(monkeypatch, tmp_path):
         client = TestClient(app)
 
         r = client.post("/run/stream", json={"thread_id": "st-1", "message": "check"})
+
+        # a streamed run is still a run: it appears in the jobs list, delivered
+        streamed = [j for j in client.get("/jobs").json()["jobs"] if j["thread_id"] == "st-1"]
+        assert len(streamed) == 1
+        assert streamed[0]["status"] == "done"
+        assert streamed[0]["delivered"] is True
+        detail = client.get(f"/jobs/{streamed[0]['id']}").json()["job"]
+        assert detail["result"] == "all services up"
 
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/event-stream")
@@ -892,3 +993,173 @@ def test_task_text_marks_remote_interrupted_states_as_remote():
     assert "PEER" in text
     assert "NOT a staffd approval" in text
     assert "Approval required for web_search" in text
+
+
+def test_jobs_pagination_and_filters(tmp_path):
+    from staffd.jobs import JobStatus
+
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    store = app.state.store
+
+    jobs = [
+        store.create(f"t-{i}", "ops" if i % 2 else "researcher", f"prompt {i}",
+                     origin="web" if i < 4 else "a2a:alpha")
+        for i in range(5)
+    ]
+    for job in jobs[:2]:
+        store.set_status(job.id, JobStatus.running)
+        store.set_status(job.id, JobStatus.done, result_path="/tmp/r.md")
+    store.mark_delivered(jobs[0].id)
+
+    plain = client.get("/jobs")
+    assert plain.status_code == 200
+    body = plain.json()
+    assert set(body) == {"jobs", "total", "limit", "offset"}
+    assert body["total"] == 5
+    assert body["limit"] == 200
+    assert body["offset"] == 0
+    assert len(body["jobs"]) == 5
+    assert set(body["jobs"][0]) == {
+        "id", "thread_id", "agent", "origin", "status", "draft_slug",
+        "delivered", "created_at", "prompt",
+    }
+    all_ids = [j["id"] for j in body["jobs"]]
+
+    page = client.get("/jobs", params={"limit": 2, "offset": 1}).json()
+    assert page["total"] == 5
+    assert page["limit"] == 2
+    assert page["offset"] == 1
+    assert [j["id"] for j in page["jobs"]] == all_ids[1:3]
+
+    assert client.get("/jobs", params={"limit": 200}).status_code == 200
+    for bad in ({"limit": 0}, {"limit": 201}, {"limit": "abc"},
+                {"offset": -1}, {"offset": "abc"}):
+        assert client.get("/jobs", params=bad).status_code == 422
+
+    composed = client.get("/jobs", params={
+        "origin": "web", "agent": "ops", "status": "done", "undelivered": "true",
+    }).json()
+    assert composed["total"] == 1
+    assert [j["id"] for j in composed["jobs"]] == [jobs[1].id]
+    assert client.get("/jobs", params={"undelivered": "true", "limit": 1}).json()["total"] == 1
+    assert client.get("/jobs", params={"origin": "a2a:alpha"}).json()["total"] == 1
+    assert client.get("/jobs", params={"agent": "researcher"}).json()["total"] == 3
+
+
+def test_jobs_invalid_status_returns_400(tmp_path):
+    from staffd.jobs import JobStatus
+
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    app.state.store.create("t-1", "ops", "p")
+
+    r = client.get("/jobs", params={"status": "bogus"})
+    assert r.status_code == 400
+    for status in JobStatus:
+        assert status.value in r.json()["detail"]
+
+    for status in JobStatus:
+        ok = client.get("/jobs", params={"status": status.value})
+        assert ok.status_code == 200
+        assert ok.json()["total"] == (1 if status is JobStatus.queued else 0)
+
+
+def test_jobs_pagination_page_navigation(tmp_path):
+    """Test pagination: page 1 then page 2 via offset returns different results."""
+    from staffd.jobs import JobStatus
+
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    store = app.state.store
+
+    jobs = [
+        store.create(f"t-{i}", "ops" if i % 2 else "researcher", f"prompt {i}",
+                     origin="web" if i < 4 else "a2a:alpha")
+        for i in range(5)
+    ]
+    for job in jobs[:2]:
+        store.set_status(job.id, JobStatus.running)
+        store.set_status(job.id, JobStatus.done, result_path="/tmp/r.md")
+    store.mark_delivered(jobs[0].id)
+
+    # Page 1: limit=2, offset=0
+    page1 = client.get("/jobs", params={"limit": 2, "offset": 0}).json()
+    assert page1["total"] == 5
+    assert page1["limit"] == 2
+    assert page1["offset"] == 0
+    page1_ids = [j["id"] for j in page1["jobs"]]
+
+    # Page 2: limit=2, offset=2
+    page2 = client.get("/jobs", params={"limit": 2, "offset": 2}).json()
+    assert page2["total"] == 5
+    assert page2["limit"] == 2
+    assert page2["offset"] == 2
+    page2_ids = [j["id"] for j in page2["jobs"]]
+
+    # Pages should have different results
+    assert page1_ids != page2_ids, "Page 1 and Page 2 should have different jobs"
+
+    # Page 3: limit=2, offset=4
+    page3 = client.get("/jobs", params={"limit": 2, "offset": 4}).json()
+    assert page3["total"] == 5
+    assert page3["limit"] == 2
+    assert page3["offset"] == 4
+    page3_ids = [j["id"] for j in page3["jobs"]]
+    assert page3_ids != page1_ids and page3_ids != page2_ids
+
+
+def test_jobs_filter_by_status_done(tmp_path):
+    """Test single filter: filter by status=done matches store count."""
+    from staffd.jobs import JobStatus
+
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    store = app.state.store
+
+    jobs = [
+        store.create(f"t-{i}", "ops" if i % 2 else "researcher", f"prompt {i}",
+                     origin="web" if i < 4 else "a2a:alpha")
+        for i in range(5)
+    ]
+    for job in jobs[:2]:
+        store.set_status(job.id, JobStatus.running)
+        store.set_status(job.id, JobStatus.done, result_path="/tmp/r.md")
+    store.mark_delivered(jobs[0].id)
+
+    # Filter by status=done
+    filtered = client.get("/jobs", params={"status": "done"}).json()
+    assert filtered["total"] == 2  # only the 2 done jobs
+    done_ids = [j["id"] for j in filtered["jobs"]]
+    # Verify both done jobs are in the result
+    assert len(done_ids) == 2
+
+
+def test_jobs_combined_filters_status_agent(tmp_path):
+    """Test combined filters: status + agent gives subset result."""
+    from staffd.jobs import JobStatus
+
+    app = create_app(config_dir=_config_dir(tmp_path), checkpointer=InMemorySaver())
+    client = TestClient(app)
+    store = app.state.store
+
+    jobs = [
+        store.create(f"t-{i}", "ops" if i % 2 else "researcher", f"prompt {i}",
+                     origin="web" if i < 4 else "a2a:alpha")
+        for i in range(5)
+    ]
+    for job in jobs[:2]:
+        store.set_status(job.id, JobStatus.running)
+        store.set_status(job.id, JobStatus.done, result_path="/tmp/r.md")
+
+    # Combined filter: status=done + agent=researcher
+    combined = client.get("/jobs", params={"status": "done", "agent": "researcher"}).json()
+    assert combined["total"] == 1  # only researcher job that is done
+    combined_ids = [j["id"] for j in combined["jobs"]]
+    assert len(combined_ids) == 1
+
+    # Also verify origin filter works
+    origin_filter = client.get("/jobs", params={"origin": "web"}).json()
+    assert origin_filter["total"] == 4  # 4 jobs with origin=web
+    origin_ids = [j["id"] for j in origin_filter["jobs"]]
+    assert len(origin_ids) == 4

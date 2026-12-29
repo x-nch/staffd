@@ -3,7 +3,7 @@
 import json
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import StrEnum
 from pathlib import Path
 
@@ -76,7 +76,7 @@ class JobEvent(BaseModel):
 
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 class JobStore:
@@ -297,13 +297,14 @@ class JobStore:
             ).fetchone()
         return self._row(row) if row else None
 
-    def list(
+    def _list_filters(
         self,
         status: JobStatus | None = None,
         undelivered: bool = False,
         origin: str | None = None,
-    ) -> list[Job]:
-        sql = f"SELECT {_COLUMNS} FROM jobs WHERE 1=1"
+        agent: str | None = None,
+    ) -> tuple[str, list]:
+        sql = " WHERE 1=1"
         params: list = []
         if status is not None:
             sql += " AND status = ?"
@@ -313,9 +314,43 @@ class JobStore:
         if origin is not None:
             sql += " AND origin = ?"
             params.append(origin)
-        sql += " ORDER BY created_at"
+        if agent is not None:
+            sql += " AND agent = ?"
+            params.append(agent)
+        return sql, params
+
+    def list(
+        self,
+        status: JobStatus | None = None,
+        undelivered: bool = False,
+        origin: str | None = None,
+        agent: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Job]:
+        where, params = self._list_filters(status, undelivered, origin, agent)
+        sql = f"SELECT {_COLUMNS} FROM jobs{where} ORDER BY created_at DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        elif offset:
+            sql += " LIMIT -1"
+        if offset:
+            sql += " OFFSET ?"
+            params.append(offset)
         with self._conn() as conn:
             return [self._row(r) for r in conn.execute(sql, params).fetchall()]
+
+    def count(
+        self,
+        status: JobStatus | None = None,
+        undelivered: bool = False,
+        origin: str | None = None,
+        agent: str | None = None,
+    ) -> int:
+        where, params = self._list_filters(status, undelivered, origin, agent)
+        with self._conn() as conn:
+            return conn.execute(f"SELECT COUNT(*) FROM jobs{where}", params).fetchone()[0]
 
     def list_page(
         self,

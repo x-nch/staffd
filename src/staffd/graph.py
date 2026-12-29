@@ -35,7 +35,7 @@ def route_staff(state: StaffState) -> str:
     return "approval" if state.get("pending_approval") else "supervisor"
 
 
-def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver) -> CompiledStateGraph:
+def build_graph(cfg: AppConfig, checkpointer: BaseCheckpointSaver | None) -> CompiledStateGraph:
     g = StateGraph(StaffState)
     g.add_node("supervisor", supervisor_node)
     staff_nodes = {

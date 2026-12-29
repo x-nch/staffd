@@ -6,7 +6,7 @@ from langchain_core.runnables import RunnableConfig
 from .config import AppConfig
 from .dispatch import make_dispatch_tool
 from .models import invoke_with_resilience
-from .skills import SkillInfo
+from .skills import SkillInfo, skill_catalog
 from .staff.tool_loop import merge_toolset_tools, run_tool_loop
 from .state import StaffState
 from .tools.opencode_dispatch import opencode_dispatch_tool
@@ -25,7 +25,8 @@ PROMPT = (
     "For bugs, defects, or broken configs/services that need diagnosis and a fix, "
     "choose fixer. "
     'You can load a skill with {"tool": "load_skill", "args": {"name": "<skill>"}}. '
-    'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}. '
+    'You can delegate work with {"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}'
+    ' (optional "skills": ["<skill-name>"] loads those skills into the sub-agent). '
     "After a dispatch the result arrives as a Tool result message: keep going with it. "
     "Never answer with a status like 'I will wait' - do not finish until you have the "
     "sub-agent's actual deliverable and can report it (including any file path written). "
@@ -46,6 +47,12 @@ def _validate(name: str, args: dict) -> str | None:
             value = args.get(field)
             if not isinstance(value, str) or not value.strip():
                 return f"missing or non-string '{field}'"
+        if name == "dispatch_agent" and args.get("skills") is not None:
+            skills = args.get("skills")
+            if not isinstance(skills, list) or not all(
+                isinstance(s, str) and s.strip() for s in skills
+            ):
+                return "'skills' must be a list of skill names"
         return None
     skill = args.get("name")
     if not isinstance(skill, str) or not skill.strip():
@@ -69,9 +76,17 @@ def supervisor_node(state: StaffState, config: RunnableConfig) -> dict:
     if runner is not None:
         dispatchable = sorted(name for name in cfg.staff if name != "supervisor")
         tools["dispatch_agent"] = make_dispatch_tool(
-            dispatchable, runner, depth, dict(config["configurable"])
+            dispatchable,
+            runner,
+            depth,
+            dict(config["configurable"]),
+            skills=skills,
+            max_skill_chars=cfg.skills.max_chars,
         )
     prompt = PROMPT
+    catalog = skill_catalog(skills)
+    if catalog:
+        prompt += "\n\n" + catalog
     pod_names = sorted(cfg.pods.pods)
     roster = (*ROSTER, *pod_names)
     if pod_names:

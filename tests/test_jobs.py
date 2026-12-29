@@ -56,6 +56,45 @@ def test_list_filters_by_origin(tmp_path):
     assert [j.id for j in store.list(origin="a2a:alpha")] == [a.id]
 
 
+def test_list_filters_by_agent(tmp_path):
+    store = _store(tmp_path)
+    a = store.create("t-1", "ops", "a", origin="web")
+    store.create("t-2", "researcher", "b", origin="web")
+    assert [j.id for j in store.list(agent="ops")] == [a.id]
+    assert store.list(agent="unknown") == []
+
+
+def test_list_pagination_and_count(tmp_path):
+    store = _store(tmp_path)
+    jobs = [
+        store.create(f"t-{i}", "ops" if i % 2 else "researcher", f"p{i}", origin="web")
+        for i in range(5)
+    ]
+    for job in jobs[:2]:
+        store.set_status(job.id, JobStatus.running)
+        store.set_status(job.id, JobStatus.done, result_path="/tmp/r.md")
+    store.mark_delivered(jobs[0].id)
+
+    newest_first = [j.id for j in store.list()]
+    assert set(newest_first) == {j.id for j in jobs}
+    assert [j.id for j in store.list(limit=2, offset=0)] == newest_first[:2]
+    assert [j.id for j in store.list(limit=2, offset=2)] == newest_first[2:4]
+    assert [j.id for j in store.list(limit=2, offset=4)] == newest_first[4:]
+    assert store.list(limit=2, offset=5) == []
+    assert [j.id for j in store.list(offset=3)] == newest_first[3:]
+
+    assert store.count() == 5
+    assert store.count(status=JobStatus.done) == 2
+    assert store.count(undelivered=True) == 1
+    assert store.count(agent="ops") == 2
+    assert store.count(origin="web") == 5
+    assert store.count(status=JobStatus.done, agent="ops") == 1
+    assert [j.id for j in store.list(status=JobStatus.done, undelivered=True, agent="ops")] == [
+        jobs[1].id
+    ]
+    assert store.count(status=JobStatus.done, undelivered=True, agent="ops") == 1
+
+
 def test_latest_for_thread_returns_newest_job(tmp_path):
     store = _store(tmp_path)
     store.create("t-dup", "general", "first", origin="a2a:alpha")

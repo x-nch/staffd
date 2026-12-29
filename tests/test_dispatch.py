@@ -45,3 +45,33 @@ def test_dispatch_depth_accumulates():
                               parent_config={"dispatch_depth": 1})
     tool.invoke({"agent": "ops", "prompt": "x"})
     assert calls[0][2]["dispatch_depth"] == 2
+
+
+def _skills():
+    from staffd.skills import SkillInfo
+
+    return {
+        "demo": SkillInfo("demo", "A demo skill", __import__("pathlib").Path("/x/SKILL.md"), "# Demo\n\nDo the thing."),
+    }
+
+
+def test_dispatch_loads_requested_skills_into_prompt():
+    calls = []
+    tool = make_dispatch_tool(["ops"], _runner(calls), depth=0, parent_config={}, skills=_skills())
+    out = tool.invoke({"agent": "ops", "prompt": "check disk", "skills": ["demo"]})
+    assert "ran ops:" in out
+    agent, prompt, _ = calls[0]
+    assert agent == "ops"
+    assert "# Skill: demo" in prompt
+    assert "Do the thing." in prompt
+    assert prompt.endswith("check disk")
+
+
+def test_dispatch_ignores_unknown_skills_with_note():
+    calls = []
+    tool = make_dispatch_tool(["ops"], _runner(calls), depth=0, parent_config={}, skills=_skills())
+    tool.invoke({"agent": "ops", "prompt": "check disk", "skills": ["demo", "nope"]})
+    prompt = calls[0][1]
+    assert "unknown skills ignored: nope" in prompt
+    assert "available: demo" in prompt
+    assert "# Skill: demo" in prompt

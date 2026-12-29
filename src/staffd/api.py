@@ -4,16 +4,17 @@ import json
 import logging
 import os
 import queue
+import re
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import yaml
-from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     JSONResponse,
@@ -27,7 +28,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import audio, metrics, spend, traces, trust
 from .a2a.card import agent_card
@@ -38,10 +39,11 @@ from .a2a.rpc import handle_rpc, handle_rpc_stream
 from .config import ScheduleEntry, ToolsetsConfig, load_config
 from .crm import CrmStore
 from .graph import build_graph
-from .jobs import EventJobOutcome, JobStatus, JobStore
+from .jobs import EventJobOutcome, Job, JobStatus, JobStore
 from .logging import setup_logging
 from .mcp import McpRegistry
-from .models import ModelUnavailable
+from .models import ModelUnavailable, _BREAKER
+from .permissions import PermissionDenied
 from .spend import BudgetExceeded
 from .scheduler import Scheduler
 from .state import final_result
@@ -56,6 +58,7 @@ from .tools.opencode_dispatch import (
     opencode_dispatch_tool,
 )
 from .toolsets import ToolsetError, ToolsetRegistry
+from .topology import build_topology
 from .worker import WorkerPool
 
 logger = logging.getLogger("staffd.api")
@@ -63,6 +66,13 @@ logger = logging.getLogger("staffd.api")
 _TICK_SECONDS = 30
 
 _TRUNCATED = "[truncated]"
+
+_JOB_EVENTS_POLL_S = 0.25
+_JOB_EVENTS_HEARTBEAT_S = 5.0
+_JOB_EVENTS_MAX_WAIT_S = 30.0
+_TERMINAL_JOB_STATUSES = frozenset(
+    {JobStatus.done, JobStatus.failed, JobStatus.cancelled}
+)
 
 _T = TypeVar("_T")
 
@@ -252,8 +262,14 @@ class JobResumeRequest(BaseModel):
     decision: str
 
 
+class ApprovalDraftRequest(BaseModel):
+    content: str
+
+
 class VoiceControlRequest(BaseModel):
-    muted: bool
+    muted: bool | None = None
+    vad: bool | None = None
+    wake: str | None = None
 
 
 class SynthesizeRequest(BaseModel):
@@ -268,6 +284,7 @@ class ChatRequest(BaseModel):
     agent: str = "supervisor"   # staff role, or "opencode:<allow-listed agent>"
     mode: str = "background"
     style: str | None = None   # ephemeral model instruction (e.g. voice style)
+    ephemeral: bool = False
 
 
 class CreateDealRequest(BaseModel):
@@ -277,6 +294,349 @@ class CreateDealRequest(BaseModel):
     stage: str = "new"
     value_usd: float = 0.0
     notes: str = ""
+
+
+class DynamicResponse(BaseModel):
+    """Open dict for routes whose body is config- or peer-defined."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+class HealthResponse(BaseModel):
+    status: str
+    staff: list[str]
+
+
+class AgentCardInterface(BaseModel):
+    url: str
+    protocolBinding: str
+    protocolVersion: str
+
+
+class AgentCardCapabilities(BaseModel):
+    streaming: bool
+    pushNotifications: bool
+
+
+class AgentCardSkill(BaseModel):
+    id: str
+    name: str
+    description: str
+    tags: list[str] | None = None
+
+
+class AgentCardResponse(BaseModel):
+    name: str
+    description: str
+    version: str
+    supportedInterfaces: list[AgentCardInterface]
+    capabilities: AgentCardCapabilities
+    defaultInputModes: list[str]
+    defaultOutputModes: list[str]
+    skills: list[AgentCardSkill]
+    securitySchemes: dict[str, Any]
+    securityRequirements: list[dict[str, Any]]
+
+
+class ScheduleEntryResponse(BaseModel):
+    name: str
+    cron: str
+    enabled: bool
+    last_run: datetime | None = None
+
+
+class ScheduleResponse(BaseModel):
+    entries: list[ScheduleEntryResponse]
+
+
+class McpResponse(BaseModel):
+    servers: list[str]
+    tools: list[str]
+
+
+class SpendBudgetResponse(BaseModel):
+    daily_usd: float
+    monthly_usd: float
+    job_usd: float
+
+
+class SpendRecordResponse(BaseModel):
+    ts: str
+    scope: str
+    role: str
+    provider: str
+    model: str
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float
+
+
+class SpendSummaryResponse(BaseModel):
+    budget: SpendBudgetResponse
+    today_usd: float
+    month_usd: float
+    by_role_today: dict[str, float]
+    recent: list[SpendRecordResponse]
+
+
+class AgentsResponse(BaseModel):
+    staff: list[str]
+    pods: list[str]
+    opencode: list[str]
+    chat_models: list[str]
+
+
+class TopologyNode(BaseModel):
+    id: str
+    kind: str
+    label: str
+    mission: str | None = None
+    pod: str | None = None
+    model_role: str | None = None
+    pipeline: str | None = None
+    members: list[str] = Field(default_factory=list)
+
+
+class TopologyEdge(BaseModel):
+    source: str
+    target: str
+    kind: str
+
+
+class ModelRoleInfo(BaseModel):
+    model: str
+    provider: str
+    local_only: bool
+    cost_tier: int
+    fallback: list[str] = Field(default_factory=list)
+
+
+class TopologyResponse(BaseModel):
+    nodes: list[TopologyNode]
+    edges: list[TopologyEdge]
+    model_roles: dict[str, ModelRoleInfo]
+
+
+class CircuitEndpointHealth(BaseModel):
+    key: str
+    provider: str
+    model: str
+    state: Literal["closed", "half-open", "open"]
+    failures: int
+    calls: int
+    cooldown_remaining_s: float = 0.0
+    last_failures: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class GraphHealthResponse(BaseModel):
+    endpoints: list[CircuitEndpointHealth]
+    model_cost_usd: dict[str, float]
+
+
+_LABEL_RE = re.compile(r'(?:^|,)\s*(\w+)="([^"]*)"')
+
+
+def _label_value(label_str: str, name: str) -> str | None:
+    for key, value in _LABEL_RE.findall(label_str):
+        if key == name:
+            return value
+    return None
+
+
+def _model_cost_by_model() -> dict[str, float]:
+    """Aggregate MODEL_COST_USD samples by the ``model`` label (thread-safe)."""
+    out: dict[str, float] = {}
+    for label_str, value in metrics.MODEL_COST_USD._samples():
+        model = _label_value(label_str, "model")
+        if model is None:
+            continue
+        out[model] = out.get(model, 0.0) + value
+    return out
+
+
+class CrmDealResponse(BaseModel):
+    id: str
+    title: str
+    company_id: str | None = None
+    contact_id: str | None = None
+    stage: str
+    status: str
+    value_usd: float
+    notes: str
+    created_at: str
+    updated_at: str
+
+
+class CrmActivityResponse(BaseModel):
+    id: int
+    deal_id: str | None = None
+    company_id: str | None = None
+    kind: str
+    summary: str
+    created_at: str
+
+
+class CrmDealsResponse(BaseModel):
+    deals: list[CrmDealResponse]
+
+
+class CrmDealCreatedResponse(BaseModel):
+    deal: CrmDealResponse
+
+
+class CrmDealDetailResponse(BaseModel):
+    deal: CrmDealResponse
+    activities: list[CrmActivityResponse]
+
+
+class AdminReloadResponse(BaseModel):
+    toolsets: list[str]
+    tools: list[str]
+    roles: dict[str, int]
+
+
+class RunAcceptedResponse(BaseModel):
+    job_id: str
+    thread_id: str
+    status: str
+
+
+class RunSyncResponse(BaseModel):
+    thread_id: str
+    result: str | None = None
+    interrupt: dict[str, Any] | None = None
+
+
+class EventAcceptedResponse(BaseModel):
+    job_id: str
+    thread_id: str
+    event_id: str
+    status: str
+    duplicate: bool
+
+
+class ChatOpencodeResponse(BaseModel):
+    thread_id: str
+    backend: str
+    reply: str
+
+
+class ChatEphemeralResponse(BaseModel):
+    thread_id: str
+    result: str | None = None
+    ephemeral: Literal[True]
+
+
+class ThreadMessageResponse(BaseModel):
+    role: str
+    content: str
+
+
+class ThreadMessagesResponse(BaseModel):
+    thread_id: str
+    messages: list[ThreadMessageResponse]
+
+
+class TranscribeResponse(BaseModel):
+    text: str
+    model: str | None = None
+
+
+class JobSummary(BaseModel):
+    id: str
+    thread_id: str
+    agent: str
+    origin: str
+    status: JobStatus
+    draft_slug: str | None = None
+    delivered: bool
+    created_at: str
+    prompt: str
+
+
+class JobListResponse(BaseModel):
+    jobs: list[JobSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+class JobWithResult(Job):
+    result: str | None = None
+
+
+class JobDetailResponse(BaseModel):
+    job: JobWithResult
+
+
+class TraceTurn(BaseModel):
+    turn: int
+    role: str | None = None
+    model: str | None = None
+    provider: str | None = None
+    completion: str | None = None
+    tool_calls: list[dict] = Field(default_factory=list)
+    latency_ms: int | None = None
+    created_at: str
+
+
+class TraceEvent(BaseModel):
+    seq: int
+    kind: str
+    payload: dict
+    created_at: str
+
+
+class JobTraceResponse(BaseModel):
+    job: JobSummary
+    turns: list[TraceTurn]
+    events: list[TraceEvent]
+
+
+class CancelJobResponse(BaseModel):
+    cancelled: bool
+
+
+class DeliveredResponse(BaseModel):
+    delivered: bool
+
+
+class JobResumeStatusResponse(BaseModel):
+    job_id: str
+    status: str
+
+
+class JobResumeDoneResponse(BaseModel):
+    job_id: str
+    status: str
+    result: str | None
+
+
+class ApprovalInfoResponse(BaseModel):
+    job_id: str
+    action: str
+    draft: str
+    draft_slug: str | None = None
+    content: str
+
+
+class ApprovalDraftResponse(BaseModel):
+    content: str
+
+
+_SSE_200 = {
+    200: {
+        "description": "Server-sent event stream",
+        "content": {"text/event-stream": {"schema": {"type": "string"}}},
+    }
+}
+
+
+def _read_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
 
 
 def _message_role(message) -> str:
@@ -294,6 +654,58 @@ def _message_role(message) -> str:
 def _sse(event: str, payload: dict) -> str:
     """Format one server-sent event: ``data: {"event": "<name>", ...}\\n\\n``."""
     return f"data: {json.dumps({'event': event, **payload})}\n\n"
+
+
+def _job_events_stream(
+    store: JobStore,
+    job_id: str,
+    after_seq: int = 0,
+    limit: int = 200,
+) -> Iterator[str]:
+    """Tail durable ``job_events`` for one job, closing with a ``done`` frame.
+
+    Each stored event is emitted as ``seq``, ``job_id``, ``kind``, ``payload``
+    (parsed from its JSON string) and ``created_at``. Polling sleeps between
+    reads and has both a keepalive interval and a maximum wait so a stalled
+    non-terminal job still closes cleanly; client disconnect simply abandons
+    the generator without touching the store.
+    """
+    started = time.monotonic()
+    last_activity = started
+    seq = after_seq
+    while True:
+        events = store.events_since(job_id, seq, limit)
+        for event in events:
+            seq = event.seq
+            try:
+                payload: Any = json.loads(event.payload)
+            except (TypeError, ValueError):
+                payload = event.payload
+            yield _sse(
+                event.kind,
+                {
+                    "seq": event.seq,
+                    "job_id": event.job_id,
+                    "kind": event.kind,
+                    "payload": payload,
+                    "created_at": event.created_at,
+                },
+            )
+        if events:
+            last_activity = time.monotonic()
+        job = store.get(job_id)
+        terminal = job is None or job.status in _TERMINAL_JOB_STATUSES
+        now = time.monotonic()
+        timed_out = now - started >= _JOB_EVENTS_MAX_WAIT_S
+        if len(events) == limit and terminal and not timed_out:
+            continue  # drain the rest of a finished job without sleeping
+        if terminal or timed_out:
+            yield _sse("done", {"seq": store.latest_seq(job_id)})
+            return
+        if now - last_activity >= _JOB_EVENTS_HEARTBEAT_S:
+            yield ": keepalive\n\n"
+            last_activity = now
+        time.sleep(_JOB_EVENTS_POLL_S)
 
 
 def create_app(
@@ -318,6 +730,7 @@ def create_app(
         checkpointer = stack.enter_context(SqliteSaver.from_conn_string(str(db)))
 
     graph = build_graph(cfg, checkpointer)
+    ephemeral_graph = build_graph(cfg, None)
     store = JobStore(cfg.staff["ops"].workspace / "state/jobs.db")
     spend.configure(cfg.staff["ops"].workspace / "state/spend.db", cfg.budget)
     crm_store = CrmStore(cfg.staff["ops"].workspace / "state/crm.db")
@@ -389,6 +802,7 @@ def create_app(
     app.state.config = cfg
     app.state.checkpointer = checkpointer
     app.state.graph = graph
+    app.state.ephemeral_graph = ephemeral_graph
     # One permit per open A2A stream: a stream pins a threadpool thread while it
     # polls, so an unbounded number of idle streams would starve every sync route.
     app.state.a2a_streams = threading.BoundedSemaphore(cfg.a2a.card.max_streams)
@@ -412,6 +826,7 @@ def create_app(
     _install_toolsets(cfg.toolsets)
 
     subgraph_runner = make_subgraph_runner(graph)
+    ephemeral_subgraph_runner = make_subgraph_runner(ephemeral_graph)
 
     def _a2a_delegate(arguments: dict) -> str:
         """Call one allow-listed peer agent and return its task text (untrusted).
@@ -463,7 +878,7 @@ def create_app(
             return fleet.execute_approved_restart(arguments)
         return registry.execute_approved(tool, arguments)
 
-    def _cfg(thread_id: str) -> dict:
+    def _cfg(thread_id: str, *, ephemeral: bool = False) -> dict:
         return {
             "configurable": {
                 "thread_id": thread_id,
@@ -474,8 +889,11 @@ def create_app(
                 "approved_actions": _approved_action,
                 "toolset_tools": app.state.toolset_tools,
                 "skills": skills,
-                "dispatch_runner": subgraph_runner,
+                "dispatch_runner": (
+                    ephemeral_subgraph_runner if ephemeral else subgraph_runner
+                ),
                 "dispatch_depth": 0,
+                **({"ephemeral": True} if ephemeral else {}),
             }
         }
 
@@ -534,17 +952,26 @@ def create_app(
             body["interrupt"] = interrupts[0].value
         return body
 
-    @app.get("/health")
+    @app.get("/health", response_model=HealthResponse, response_model_exclude_unset=True)
     def health():
         return {"status": "ok", "staff": sorted(cfg.staff)}
 
-    @app.get("/.well-known/agent-card.json")
+    @app.get(
+        "/.well-known/agent-card.json",
+        response_model=AgentCardResponse,
+        response_model_exclude_unset=True,
+    )
     def agent_card_endpoint(response: Response) -> dict:
         """The public Agent Card - discovery metadata only, never a secret."""
         response.headers["Cache-Control"] = "no-store"
         return agent_card(cfg.a2a.card)
 
-    @app.post("/a2a", dependencies=[Depends(require_a2a_token)])
+    @app.post(
+        "/a2a",
+        response_model=DynamicResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_a2a_token)],
+    )
     def a2a_endpoint(request: Request, body: dict) -> dict:
         """A2A JSON-RPC - the A2A token only, never the operator token."""
 
@@ -553,7 +980,12 @@ def create_app(
 
         return handle_rpc(body, dispatch, version=request.headers.get("A2A-Version"))
 
-    @app.post("/a2a/stream", dependencies=[Depends(require_a2a_token)])
+    @app.post(
+        "/a2a/stream",
+        response_class=StreamingResponse,
+        responses=_SSE_200,
+        dependencies=[Depends(require_a2a_token)],
+    )
     def a2a_stream_endpoint(request: Request, body: dict) -> Response:
         """A2A streaming JSON-RPC over SSE - the A2A token only, never the operator token.
 
@@ -630,7 +1062,7 @@ def create_app(
         metrics.REQUEST_DURATION.inc(elapsed, method=request.method, path=path)
         return response
 
-    @app.get("/metrics", dependencies=[Depends(require_token)])
+    @app.get("/metrics", response_class=PlainTextResponse, dependencies=[Depends(require_token)])
     def metrics_endpoint() -> PlainTextResponse:
         """Prometheus exposition.
 
@@ -639,7 +1071,12 @@ def create_app(
         """
         return PlainTextResponse(metrics.render())
 
-    @app.get("/schedule", dependencies=[Depends(require_token)])
+    @app.get(
+        "/schedule",
+        response_model=ScheduleResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def schedule() -> dict:
         entries = [
             {
@@ -652,7 +1089,12 @@ def create_app(
         ]
         return {"entries": entries}
 
-    @app.get("/mcp", dependencies=[Depends(require_token)])
+    @app.get(
+        "/mcp",
+        response_model=McpResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def mcp() -> dict:
         tools = registry.tools()
         return {
@@ -660,11 +1102,21 @@ def create_app(
             "tools": sorted(tools),
         }
 
-    @app.get("/spend", dependencies=[Depends(require_token)])
+    @app.get(
+        "/spend",
+        response_model=SpendSummaryResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def spend_summary() -> dict:
         return spend.summary()
 
-    @app.get("/agents", dependencies=[Depends(require_token)])
+    @app.get(
+        "/agents",
+        response_model=AgentsResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def agents() -> dict:
         """Everything a client may pick as a chat target: staffd staff roles, the
         allow-listed opencode agents on this Mac, and the local chat models."""
@@ -675,11 +1127,48 @@ def create_app(
             "chat_models": sorted(cfg.models.chat_models),
         }
 
-    @app.get("/crm/deals", dependencies=[Depends(require_token)])
+    @app.get(
+        "/graph",
+        response_model=TopologyResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def graph_topology() -> dict:
+        """The staff graph topology: nodes, edges and model-routing chains.
+
+        Read-only config view - never touches models or circuit-breaker state.
+        """
+        return build_topology(cfg)
+
+    @app.get(
+        "/graph/health",
+        response_model=GraphHealthResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def graph_health() -> dict:
+        """Real circuit-breaker state per model endpoint plus aggregated model cost."""
+        return {
+            "endpoints": _BREAKER.snapshot(),
+            "model_cost_usd": _model_cost_by_model(),
+        }
+
+    @app.get(
+        "/crm/deals",
+        response_model=CrmDealsResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def list_crm_deals(status: str | None = None, stage: str | None = None) -> dict:
         return {"deals": crm_store.list_deals(status=status, stage=stage)}
 
-    @app.post("/crm/deals", status_code=201, dependencies=[Depends(require_token)])
+    @app.post(
+        "/crm/deals",
+        status_code=201,
+        response_model=CrmDealCreatedResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def create_crm_deal(req: CreateDealRequest) -> dict:
         return {
             "deal": crm_store.create_deal(
@@ -692,7 +1181,12 @@ def create_app(
             )
         }
 
-    @app.get("/crm/deals/{deal_id}", dependencies=[Depends(require_token)])
+    @app.get(
+        "/crm/deals/{deal_id}",
+        response_model=CrmDealDetailResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def get_crm_deal(deal_id: str) -> dict:
         deal = crm_store.get_deal(deal_id)
         if deal is None:
@@ -705,26 +1199,44 @@ def create_app(
     voice_state_path = cfg.staff["ops"].workspace / "state/voice-state.json"
     voice_control_path = cfg.staff["ops"].workspace / "state/voice-control.json"
 
-    @app.get("/voice/state", dependencies=[Depends(require_token)])
+    @app.get(
+        "/voice/state",
+        response_model=DynamicResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def voice_state() -> dict:
-        """The voice loop's published state; stopped when absent or stale."""
-        try:
-            data = json.loads(voice_state_path.read_text())
-        except (OSError, ValueError):
-            return {"state": "stopped"}
-        age = time.time() - voice_state_path.stat().st_mtime
-        if age > 60:
-            return {**data, "state": "stopped", "stale_s": round(age)}
-        return data
+        """The voice loop's published state plus the current control values."""
+        data = _read_json(voice_state_path)
+        if not data:
+            data = {"state": "stopped"}
+        elif voice_state_path.exists():
+            age = time.time() - voice_state_path.stat().st_mtime
+            if age > 60:
+                data = {**data, "state": "stopped", "stale_s": round(age)}
+        return {**data, "control": _read_json(voice_control_path)}
 
-    @app.post("/voice/control", dependencies=[Depends(require_token)])
+    @app.post(
+        "/voice/control",
+        response_model=DynamicResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def voice_control(req: VoiceControlRequest) -> dict:
-        """Write the mute toggle the voice loop polls (it owns the mic, not us)."""
+        """Merge a control change for the voice loop (it polls this file)."""
+        current = _read_json(voice_control_path)
+        current.update({k: v for k, v in req.model_dump().items() if v is not None})
+        current.setdefault("muted", False)
         voice_control_path.parent.mkdir(parents=True, exist_ok=True)
-        voice_control_path.write_text(json.dumps({"muted": req.muted}))
-        return {"muted": req.muted}
+        voice_control_path.write_text(json.dumps(current))
+        return current
 
-    @app.post("/admin/reload", dependencies=[Depends(require_token)])
+    @app.post(
+        "/admin/reload",
+        response_model=AdminReloadResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def admin_reload() -> dict:
         """Re-read toolsets.yaml and swap the registry for new runs.
 
@@ -749,6 +1261,27 @@ def create_app(
             },
         }
 
+    def _stream_result_path(job_id: str) -> Path:
+        path = cfg.staff["ops"].workspace / "state/jobs" / job_id / "result.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _track_stream(thread_id: str, agent: str, prompt: str):
+        """Record a streamed run as a job so it appears in the jobs list."""
+        job = store.create(thread_id, agent, prompt)
+        store.set_status(job.id, JobStatus.running)
+        return job
+
+    def _finish_stream(job, text: str, error: str | None = None) -> None:
+        path = _stream_result_path(job.id)
+        if error is not None:
+            path.write_text(f"error: {error}")
+            store.set_status(job.id, JobStatus.failed, result_path=str(path), error=error)
+        else:
+            path.write_text(text)
+            store.set_status(job.id, JobStatus.done, result_path=str(path))
+        store.mark_delivered(job.id)  # the client already got the output over SSE
+
     def _entry_state(req: RunRequest) -> dict:
         entry_state: dict = {"messages": [HumanMessage(req.message)]}
         if req.style:
@@ -763,7 +1296,14 @@ def create_app(
                 entry_state["chat_model"] = req.agent
         return entry_state
 
-    @app.post("/run", status_code=202, dependencies=[Depends(require_token)])
+    @app.post(
+        "/run",
+        status_code=202,
+        response_model=RunAcceptedResponse,
+        response_model_exclude_unset=True,
+        responses={200: {"model": RunSyncResponse}},
+        dependencies=[Depends(require_token)],
+    )
     def run(req: RunRequest):
         logger.info("run thread_id=%s mode=%s", req.thread_id, req.mode)
         if req.mode == "sync":
@@ -779,7 +1319,13 @@ def create_app(
         pool.submit(job)
         return {"job_id": job.id, "thread_id": req.thread_id, "status": job.status.value}
 
-    @app.post("/events/{source}", status_code=202, dependencies=[Depends(require_token)])
+    @app.post(
+        "/events/{source}",
+        status_code=202,
+        response_model=EventAcceptedResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def events(source: str, req: EventRequest):
         """Accept one external event, deduped on ``(source, event_id)``.
 
@@ -817,10 +1363,25 @@ def create_app(
             "duplicate": outcome is EventJobOutcome.duplicate,
         }
 
-    @app.post("/chat", dependencies=[Depends(require_token)])
+    @app.post(
+        "/chat",
+        response_model=(
+            ChatOpencodeResponse
+            | RunAcceptedResponse
+            | ChatEphemeralResponse
+            | RunSyncResponse
+        ),
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def chat(req: ChatRequest):
         """One chat turn. Staff backends run through the graph like /run;
         ``opencode:<agent>`` runs that opencode agent inline (sync only)."""
+        if req.ephemeral and "mode" in req.model_fields_set and req.mode != "sync":
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "ephemeral requests must use sync mode"},
+            )
         if req.agent.startswith("opencode:"):
             name = req.agent.split(":", 1)[1]
             if req.mode != "sync":
@@ -837,13 +1398,38 @@ def create_app(
         run_req = RunRequest(
             thread_id=req.thread_id,
             message=req.message,
-            mode=req.mode,
+            mode="sync" if req.ephemeral else req.mode,
             agent=req.agent,
             style=req.style,
         )
+        if req.ephemeral:
+            with traces.trace_job(f"api-{req.thread_id}"):
+                out = _invoke_as(
+                    "",
+                    lambda: ephemeral_graph.invoke(
+                        _entry_state(run_req), config=_cfg(req.thread_id, ephemeral=True)
+                    ),
+                    scope_id=req.thread_id,
+                )
+            result = "ephemeral requests cannot be paused for approval" if (
+                out.get("__interrupt__")
+            ) else final_result(out)
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "thread_id": req.thread_id,
+                    "result": result,
+                    "ephemeral": True,
+                },
+            )
         return run(run_req)
 
-    @app.post("/chat/stream", dependencies=[Depends(require_token)])
+    @app.post(
+        "/chat/stream",
+        response_class=StreamingResponse,
+        responses=_SSE_200,
+        dependencies=[Depends(require_token)],
+    )
     def chat_stream(req: ChatRequest):
         """Stream one assistant turn as SSE ``token`` events plus ``final``.
 
@@ -856,6 +1442,7 @@ def create_app(
                 content={"detail": "streaming chat is only for local chat models"},
             )
         events: queue.Queue = queue.Queue()
+        job = _track_stream(req.thread_id, req.agent, req.message)
 
         def _run() -> None:
             out: dict = {}
@@ -884,8 +1471,10 @@ def create_app(
                         events.put(_sse("token", {"text": message.content}))
             except Exception as exc:  # noqa: BLE001 - the stream reports, never dies
                 logger.exception("chat/stream thread_id=%s failed", req.thread_id)
+                _finish_stream(job, "", error=str(exc))
                 events.put(("error", str(exc)))
                 return
+            _finish_stream(job, final_result(out))
             events.put(("final", out))
 
         threading.Thread(target=_run, daemon=True).start()
@@ -907,7 +1496,12 @@ def create_app(
 
         return StreamingResponse(_events(), media_type="text/event-stream")
 
-    @app.get("/threads/{thread_id}/messages", dependencies=[Depends(require_token)])
+    @app.get(
+        "/threads/{thread_id}/messages",
+        response_model=ThreadMessagesResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def thread_messages(thread_id: str):
         """The conversation stored in the thread's checkpoint, oldest first."""
         snapshot = graph.get_state({"configurable": {"thread_id": thread_id}})
@@ -921,7 +1515,12 @@ def create_app(
             ],
         }
 
-    @app.post("/audio/transcribe", dependencies=[Depends(require_token)])
+    @app.post(
+        "/audio/transcribe",
+        response_model=TranscribeResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     async def audio_transcribe(file: UploadFile = File(...)):
         """Speech to text through llm-stack (whisper on node-b)."""
         data = await file.read()
@@ -936,7 +1535,17 @@ def create_app(
         except audio.AudioError as exc:
             raise HTTPException(status_code=502, detail=f"audio backend: {exc}") from exc
 
-    @app.post("/audio/synthesize", dependencies=[Depends(require_token)])
+    @app.post(
+        "/audio/synthesize",
+        response_class=Response,
+        responses={
+            200: {
+                "description": "Synthesized WAV audio",
+                "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}},
+            }
+        },
+        dependencies=[Depends(require_token)],
+    )
     async def audio_synthesize(req: SynthesizeRequest):
         """Text to speech through llm-stack (kokoro on node-b); returns the WAV."""
         try:
@@ -951,7 +1560,12 @@ def create_app(
             raise HTTPException(status_code=502, detail=f"audio backend: {exc}") from exc
         return Response(content=wav, media_type=media_type)
 
-    @app.post("/run/stream", dependencies=[Depends(require_token)])
+    @app.post(
+        "/run/stream",
+        response_class=StreamingResponse,
+        responses=_SSE_200,
+        dependencies=[Depends(require_token)],
+    )
     def run_stream(req: RunRequest):
         """Stream a run as server-sent events; no background job is created.
 
@@ -965,6 +1579,7 @@ def create_app(
         """
         logger.info("run/stream thread_id=%s", req.thread_id)
         events: queue.Queue = queue.Queue()
+        job = _track_stream(req.thread_id, req.agent, req.message)
 
         class _ToolEvents(BaseCallbackHandler):
             """Tool starts -> SSE lines (name only, never input or output)."""
@@ -989,8 +1604,10 @@ def create_app(
                         events.put(_sse("agent_started", {"agent": chunk.get("name") or ""}))
             except Exception as exc:  # noqa: BLE001 - the stream reports, never dies
                 logger.exception("run/stream thread_id=%s failed", req.thread_id)
+                _finish_stream(job, "", error=str(exc))
                 events.put(("error", str(exc)))
                 return
+            _finish_stream(job, final_result(out))
             events.put(("final", out))
 
         threading.Thread(target=_run, daemon=True).start()
@@ -1012,18 +1629,52 @@ def create_app(
 
         return StreamingResponse(_events(), media_type="text/event-stream")
 
-    @app.get("/jobs", dependencies=[Depends(require_token)])
-    def list_jobs(status: str | None = None, undelivered: bool = False):
-        st = JobStatus(status) if status else None
+    @app.get(
+        "/jobs",
+        response_model=JobListResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def list_jobs(
+        status: str | None = None,
+        undelivered: bool = False,
+        origin: str | None = None,
+        agent: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=200)] = 200,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ):
+        try:
+            st = JobStatus(status) if status else None
+        except ValueError:
+            valid = ", ".join(s.value for s in JobStatus)
+            raise HTTPException(
+                status_code=400,
+                detail=f"invalid status {status!r}; valid values: {valid}",
+            )
+        total = store.count(
+            status=st, undelivered=undelivered, origin=origin, agent=agent
+        )
+        jobs = store.list(
+            status=st, undelivered=undelivered, origin=origin, agent=agent,
+            limit=limit, offset=offset,
+        )
         return {
             "jobs": [
                 j.model_dump(include={"id", "thread_id", "agent", "origin", "status",
-                                      "draft_slug", "delivered", "created_at"})
-                for j in store.list(status=st, undelivered=undelivered)
-            ]
+                                      "draft_slug", "delivered", "created_at", "prompt"})
+                for j in jobs
+            ],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
         }
 
-    @app.get("/jobs/{job_id}", dependencies=[Depends(require_token)])
+    @app.get(
+        "/jobs/{job_id}",
+        response_model=JobDetailResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def get_job(job_id: str):
         job = store.get(job_id)
         if job is None:
@@ -1031,16 +1682,189 @@ def create_app(
         result = Path(job.result_path).read_text() if job.result_path else None
         return {"job": {**job.model_dump(), "result": result}}
 
-    @app.post("/jobs/{job_id}/cancel", dependencies=[Depends(require_token)])
+    @app.get(
+        "/jobs/{job_id}/trace",
+        response_model=JobTraceResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def get_job_trace(job_id: str):
+        """The dispatch trace for one job: ordered model turns plus status events.
+
+        Background jobs record every model turn (role, model, tool calls,
+        latency) against their job id, so this reconstructs the exact
+        supervisor -> staff -> supervisor traversal. Sync `/run` and `/chat`
+        turns are recorded under an `api-<thread_id>` key, not a job id, so
+        those jobs have no turns here.
+        """
+        job = store.get(job_id)
+        if job is None:
+            return JSONResponse(status_code=404, content={"detail": "job not found"})
+        turns: list[dict] = []
+        trace_store = traces.store()
+        if trace_store is not None:
+            for row in trace_store.turns_for(job_id):
+                try:
+                    tool_calls = json.loads(row["tool_calls"] or "[]")
+                except (TypeError, ValueError):
+                    tool_calls = []
+                turns.append(
+                    {
+                        "turn": row["turn"],
+                        "role": row["role"],
+                        "model": row["model"],
+                        "provider": row["provider"],
+                        "completion": row["completion"],
+                        "tool_calls": tool_calls,
+                        "latency_ms": row["latency_ms"],
+                        "created_at": row["created_at"],
+                    }
+                )
+        events: list[dict] = []
+        for event in store.events_since(job_id, 0, 500):
+            try:
+                payload = json.loads(event.payload)
+            except (TypeError, ValueError):
+                payload = {}
+            events.append(
+                {
+                    "seq": event.seq,
+                    "kind": event.kind,
+                    "payload": payload,
+                    "created_at": event.created_at,
+                }
+            )
+        return {
+            "job": job.model_dump(
+                include={
+                    "id", "thread_id", "agent", "origin", "status",
+                    "draft_slug", "delivered", "created_at", "prompt",
+                }
+            ),
+            "turns": turns,
+            "events": events,
+        }
+
+    @app.get(
+        "/jobs/{job_id}/events",
+        response_class=StreamingResponse,
+        responses=_SSE_200,
+        dependencies=[Depends(require_token)],
+    )
+    def job_events(
+        job_id: str,
+        after_seq: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 200,
+    ):
+        """Stream durable job status events by seq, ending with a ``done`` frame."""
+        if store.get(job_id) is None:
+            return JSONResponse(status_code=404, content={"detail": "job not found"})
+        return StreamingResponse(
+            _job_events_stream(store, job_id, after_seq, limit),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post(
+        "/jobs/{job_id}/cancel",
+        response_model=CancelJobResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def cancel_job(job_id: str):
         return {"cancelled": pool.cancel(job_id)}
 
-    @app.post("/jobs/{job_id}/delivered", dependencies=[Depends(require_token)])
+    @app.post(
+        "/jobs/{job_id}/delivered",
+        response_model=DeliveredResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def mark_delivered(job_id: str):
         store.mark_delivered(job_id)
         return {"delivered": True}
 
-    @app.post("/jobs/{job_id}/resume", dependencies=[Depends(require_token)])
+    def _pending_approval(job_id: str):
+        """Resolve a parked job's interrupt value and its safe draft path."""
+        job = store.get(job_id)
+        if job is None:
+            return None, JSONResponse(status_code=404, content={"detail": "job not found"})
+        if job.status is not JobStatus.awaiting_approval:
+            return None, JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"job {job_id} is not awaiting approval",
+                    "status": job.status.value,
+                },
+            )
+        try:
+            value = graph.get_state(_cfg(job.thread_id)).tasks[0].interrupts[0].value
+        except (AttributeError, IndexError, TypeError):
+            return None, JSONResponse(
+                status_code=409,
+                content={
+                    "detail": f"job {job_id} has no pending approval interrupt",
+                    "status": job.status.value,
+                },
+            )
+        if not isinstance(value, dict):
+            value = {}
+        draft = str(value.get("draft") or "")
+        action = str(value.get("action") or "")
+        slug = Path(draft).stem if draft else job.draft_slug
+        try:
+            safe_slug = workspace.sanitize_slug(slug or "")
+        except PermissionDenied as exc:
+            return None, JSONResponse(status_code=409, content={"detail": str(exc)})
+        root = (cfg.staff["ops"].workspace / "drafts").resolve()
+        path = (root / f"{safe_slug}.md").resolve()
+        if not path.is_relative_to(root):
+            return None, JSONResponse(
+                status_code=409, content={"detail": "draft path escapes drafts root"}
+            )
+        return (action, draft, safe_slug, path), None
+
+    @app.get(
+        "/jobs/{job_id}/approval",
+        response_model=ApprovalInfoResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def get_job_approval(job_id: str):
+        info, err = _pending_approval(job_id)
+        if err is not None:
+            return err
+        action, draft, slug, path = info
+        content = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+        return {
+            "job_id": job_id,
+            "action": action,
+            "draft": draft,
+            "draft_slug": slug,
+            "content": content,
+        }
+
+    @app.put(
+        "/jobs/{job_id}/approval/draft",
+        response_model=ApprovalDraftResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
+    def put_job_approval_draft(job_id: str, req: ApprovalDraftRequest):
+        info, err = _pending_approval(job_id)
+        if err is not None:
+            return err
+        _, _, _, path = info
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(req.content, encoding="utf-8")
+        return {"content": req.content}
+
+    @app.post(
+        "/jobs/{job_id}/resume",
+        response_model=JobResumeStatusResponse | JobResumeDoneResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def resume_job(job_id: str, req: JobResumeRequest):
         job = store.get(job_id)
         if job is None:
@@ -1106,7 +1930,12 @@ def create_app(
         status = current.status.value if current is not None else "done"
         return {"job_id": job_id, "status": status, "result": out.get("result")}
 
-    @app.post("/resume", dependencies=[Depends(require_token)])
+    @app.post(
+        "/resume",
+        response_model=RunSyncResponse,
+        response_model_exclude_unset=True,
+        dependencies=[Depends(require_token)],
+    )
     def resume(req: ResumeRequest):
         logger.info("resume thread_id=%s", req.thread_id)
         # The resumed work belongs to the parked job, which is not necessarily

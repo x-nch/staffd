@@ -67,6 +67,14 @@ def pending_from_tool_loop(out: dict) -> dict | None:
 
 def approval_node(state: StaffState, config: RunnableConfig) -> dict:
     pending = state.get("pending_approval") or {}
+    if (config.get("configurable") or {}).get("ephemeral"):
+        action = pending.get("action", "external action")
+        message = f"approval not available in ephemeral mode: {action}"
+        return {
+            "pending_approval": None,
+            "result": message,
+            "messages": [AIMessage(message)],
+        }
     workspace = Path(config["configurable"]["workspace"])
     path = workspace / "drafts" / f"{sanitize_slug(pending['slug'])}.md"
     if path.exists():

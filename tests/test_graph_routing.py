@@ -412,7 +412,8 @@ def test_assistant_style_is_prepended_but_not_persisted(monkeypatch):
         {"configurable": {"app_config": cfg}},
     )
     assert isinstance(seen["messages"][0], SystemMessage)
-    assert seen["messages"][0].content == "be brief"
+    assert "staffd" in seen["messages"][0].content   # grounding persona first
+    assert seen["messages"][1].content == "be brief"
     assert all(not isinstance(m, SystemMessage) for m in out["messages"])
 
 

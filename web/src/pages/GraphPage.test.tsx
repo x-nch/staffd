@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { API_BASE, type GraphResponse, type JobsResponse, type JobTraceResponse } from "../api";
+import { API_BASE, type GraphHealthResponse, type GraphResponse, type JobsResponse, type JobTraceResponse } from "../api";
 import { GraphPage } from "./GraphPage";
 
 const auth = vi.hoisted(() => ({
@@ -53,6 +53,28 @@ const GRAPH: GraphResponse = {
       pipeline: "eng",
       members: ["architect"],
     },
+    {
+      id: "growth_pod",
+      kind: "pod",
+      label: "growth_pod",
+      mission: "Growth, brand and demand.",
+      pod: null,
+      model_role: "pod_supervisor",
+      pipeline: "growth",
+      members: ["market_intel", "seo_docs", "media", "brand_guard", "social", "growth_paid"],
+    },
+    ...(["market_intel", "seo_docs", "media", "brand_guard", "social", "growth_paid"] as const).map(
+      (id): GraphResponse["nodes"][number] => ({
+        id,
+        kind: "staff",
+        label: id,
+        mission: `${id} mission`,
+        pod: "growth_pod",
+        model_role: id,
+        pipeline: null,
+        members: [],
+      }),
+    ),
     {
       id: "intent_miner",
       kind: "staff",
@@ -176,6 +198,39 @@ const JOBS: JobsResponse = {
   offset: 0,
 };
 
+const HEALTH: GraphHealthResponse = {
+  endpoints: [
+    {
+      key: "llm-stack:http://127.0.0.1:8765:nemotron-3.5-super-vl",
+      provider: "llm-stack",
+      model: "nemotron-3.5-super-vl",
+      state: "open",
+      failures: 3,
+      calls: 42,
+      cooldown_remaining_s: 41,
+      last_failures: [
+        { model: "nemotron-3.5-super-vl", latency_ms: 5000, reason: "timeout", at: "2026-12-28T10:00:03Z" },
+        { model: "nemotron-3.5-super-vl", latency_ms: 4800, reason: "timeout", at: "2026-12-28T10:00:02Z" },
+        { model: "nemotron-3.5-super-vl", latency_ms: 4600, reason: "timeout", at: "2026-12-28T10:00:01Z" },
+        { model: "nemotron-3.5-super-vl", latency_ms: 4400, reason: "timeout", at: "2026-12-28T10:00:00Z" },
+      ],
+    },
+    {
+      key: "llm-stack:http://127.0.0.1:8765:ornith",
+      provider: "llm-stack",
+      model: "ornith",
+      state: "closed",
+      failures: 1,
+      calls: 100,
+      cooldown_remaining_s: 0,
+      last_failures: [],
+    },
+  ],
+  model_cost_usd: {
+    "nemotron-3.5-super-vl": 0.0012,
+    ornith: 0.0004,
+  },
+};
 const TRACE: JobTraceResponse = {
   job: JOBS.jobs[0]!,
   turns: [
@@ -235,6 +290,7 @@ function jsonResponse(body: unknown, status = 200): Promise<Response> {
 function staffdFetch(url: string): Promise<Response> {
   const path = url.replace(API_BASE, "");
   if (path === "/graph") return jsonResponse(GRAPH);
+  if (path === "/graph/health") return jsonResponse(HEALTH);
   if (path === "/jobs?limit=20") return jsonResponse(JOBS);
   const traceMatch = path.match(/^\/jobs\/([^/]+)\/trace$/);
   if (traceMatch) {
@@ -261,7 +317,7 @@ describe("GraphPage", () => {
 
     const heading = screen.getByRole("heading", { name: "Model routing" });
     const panel = heading.closest("section") as HTMLElement;
-    expect(within(panel).getByText("qwen3-14b")).toBeInTheDocument();
+    expect(within(panel).getAllByText("qwen3-14b").length).toBeGreaterThan(0);
   });
 
   it("renders the job dispatch trace: timeline and traced-node badges", async () => {
@@ -290,7 +346,36 @@ describe("GraphPage", () => {
     expect(within(topology).getByText("2")).toBeInTheDocument();
   });
 
-  it("renders the model routing health ladder with placeholder circuit state", async () => {
+  it("expands a turn row to show the full completion and pretty-printed tool-call args JSON", async () => {
+    render(<GraphPage />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Trace" }));
+    const select = screen.getByLabelText("Select a job to trace");
+    await userEvent.selectOptions(select, "job-1");
+
+    const timeline = screen.getByRole("heading", { name: "Turn timeline" }).closest("section") as HTMLElement;
+
+    expect(within(timeline).getByText("gmail__search_emails")).toBeInTheDocument();
+    expect(within(timeline).queryByText(/in:inbox/)).toBeNull();
+    const toggle = within(timeline).getByRole("button", { name: /Expand turn 3/ });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+
+    await userEvent.click(toggle);
+
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      within(timeline).getByTestId("trace-completion-detail"),
+    ).toHaveTextContent("SUPPORT: triage complete");
+    const toolCalls = within(timeline).getByTestId("trace-tool-calls-detail");
+    expect(toolCalls).toHaveTextContent(/in:inbox/);
+    expect(toolCalls).toHaveTextContent(/"query"/);
+
+    await userEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(within(timeline).queryByText(/in:inbox/)).toBeNull();
+  });
+
+  it("renders the model routing health ladder with real circuit-breaker state", async () => {
     render(<GraphPage />);
 
     const heading = await screen.findByRole("heading", { name: "Model routing health" });
@@ -301,16 +386,49 @@ describe("GraphPage", () => {
     const rungs = within(panel).getAllByRole("button");
     expect(rungs.length).toBe(10);
 
-    // Supervisor rung shows its model, closed state, zero failures, placeholder spend.
-    const supervisorRung = rungs.find((r) => r.textContent?.includes("supervisor"));
-    expect(supervisorRung).toBeInTheDocument();
+    // The placeholder note is gone.
+    expect(panel.textContent).not.toContain("Placeholder data");
+
+    // Supervisor matches no endpoint: graceful empty, not fake "100 calls".
+    const supervisorRung = within(panel).getByTitle("supervisor").closest("button") as HTMLElement;
     expect(supervisorRung).toHaveTextContent("qwen3-14b");
-    expect(supervisorRung).toHaveTextContent("0 / 100");
+    expect(supervisorRung).toHaveTextContent("0 / 0");
     expect(supervisorRung).toHaveTextContent("—");
 
-    // Clicking a rung opens the failure detail panel.
-    await userEvent.click(supervisorRung!);
-    expect(screen.getByRole("heading", { name: /Last failures — supervisor/ })).toBeInTheDocument();
-    expect(screen.getByText("No recorded failures.")).toBeInTheDocument();
+    // nemotron matches nemotron-3.5-super-vl by prefix: open breaker, real counts.
+    const nemotronRung = within(panel).getByTitle("nemotron").closest("button") as HTMLElement;
+    expect(nemotronRung).toHaveTextContent("3 / 42");
+    expect(nemotronRung).toHaveTextContent("$0.0012");
+    expect(nemotronRung.querySelector(".graph-health__dot--open")).not.toBeNull();
+
+    // ornith matches exactly: closed, 1 / 100.
+    const ornithRung = within(panel).getByTitle("ornith").closest("button") as HTMLElement;
+    expect(ornithRung).toHaveTextContent("1 / 100");
+    expect(ornithRung).toHaveTextContent("$0.0004");
+    expect(ornithRung.querySelector(".graph-health__dot--closed")).not.toBeNull();
+
+    // Clicking a rung shows real last-failure reasons (newest first, top 3).
+    await userEvent.click(nemotronRung);
+    expect(screen.getByRole("heading", { name: /Last failures — nemotron/ })).toBeInTheDocument();
+    expect(screen.getByText("5000ms")).toBeInTheDocument();
+    expect(screen.getByText("4800ms")).toBeInTheDocument();
+    expect(screen.getByText("4600ms")).toBeInTheDocument();
+    expect(screen.queryByText("4400ms")).toBeNull();
+    expect(screen.getAllByText("timeout")).toHaveLength(3);
+  });
+
+  it("renders the growth_pod pipeline DAG with fan-out and retry badge", async () => {
+    render(<GraphPage />);
+
+    const heading = await screen.findByRole("heading", { name: "Pipelines" });
+    const panel = heading.closest("section") as HTMLElement;
+    const growth = within(panel).getByRole("heading", { name: "growth_pod pipeline" }).closest("section") as HTMLElement;
+
+    expect(within(growth).getByText("market_intel", { selector: ".graph-pipeline-node__label" })).toBeInTheDocument();
+    expect(within(growth).getByText("brand_guard", { selector: ".graph-pipeline-node__label" })).toBeInTheDocument();
+    expect(within(growth).getByText("growth_paid", { selector: ".graph-pipeline-node__label" })).toBeInTheDocument();
+    expect(within(growth).getByText("↻")).toBeInTheDocument();
+    expect(growth.querySelectorAll(".graph-pipeline-edge--retry")).toHaveLength(1);
+    expect(growth.querySelectorAll(".graph-pipeline-edge")).toHaveLength(7);
   });
 });

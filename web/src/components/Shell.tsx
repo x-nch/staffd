@@ -1,5 +1,5 @@
 import { Outlet } from "react-router-dom";
-import { Rail } from "./Rail";
+import { Rail, BottomNav } from "./Rail";
 
 /** App frame: fixed 64px icon rail + routed content column. */
 export function Shell() {
@@ -12,6 +12,7 @@ export function Shell() {
       <main id="main" className="shell__main" tabIndex={-1}>
         <Outlet />
       </main>
+      <BottomNav />
     </div>
   );
 }

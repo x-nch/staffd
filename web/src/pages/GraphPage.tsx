@@ -23,6 +23,8 @@ import type {
   GraphNode,
   GraphNodeKind,
   GraphResponse,
+  GraphHealthResponse,
+  CircuitEndpointHealth,
   JobsResponse,
   JobTraceResponse,
   TraceTurn,
@@ -113,6 +115,7 @@ interface PipelineDef {
   edges?: [string, string][];
   /** Node id whose join carries the retry loop (eng_pod: qa). */
   retryNode?: string;
+  retryTarget?: string;
   /** Simplified one-line form for pods drawn as a note instead of a DAG. */
   line?: string;
 }
@@ -162,6 +165,32 @@ const REVENUE_PIPELINE: PipelineDef = {
   ],
 };
 
+/** growth_pod: market_intel fans out to seo_docs/media, which join at
+ *  brand_guard, then social, growth_paid. Failed brand_guard retries via
+ *  market_intel (cap 2), matching pod_graphs/growth.py. */
+const GROWTH_PIPELINE: PipelineDef = {
+  id: "growth",
+  title: "growth_pod pipeline",
+  roles: [
+    { id: "market_intel", label: "market_intel", role: "Research markets, competitors, pricing and trends with cited sources.", x: 30, y: 45 },
+    { id: "seo_docs", label: "seo_docs", role: "Draft SEO and documentation content from market intel; never publish.", x: 85, y: 15 },
+    { id: "media", label: "media", role: "Write video, audio and visual scripts or asset briefs; never render heavy media.", x: 85, y: 75 },
+    { id: "brand_guard", label: "brand_guard", role: "Gate drafts for brand voice and factual consistency; verdict PASS or FAIL. Failing gate retries via market_intel (cap 2).", x: 135, y: 45 },
+    { id: "social", label: "social", role: "Draft social and community posts for human review; never post or message.", x: 175, y: 45 },
+    { id: "growth_paid", label: "growth_paid", role: "Analyse conversion and paid growth; draft campaigns; never touch ad accounts.", x: 220, y: 45 },
+  ],
+  edges: [
+    ["market_intel", "seo_docs"],
+    ["market_intel", "media"],
+    ["seo_docs", "brand_guard"],
+    ["media", "brand_guard"],
+    ["brand_guard", "social"],
+    ["social", "growth_paid"],
+  ],
+  retryNode: "brand_guard",
+  retryTarget: "market_intel",
+};
+
 /** cs_pod: onboarding → support → health_upsell. Drawn as a simplified note. */
 const CS_PIPELINE: PipelineDef = {
   id: "cs",
@@ -174,7 +203,7 @@ const CS_PIPELINE: PipelineDef = {
   ],
 };
 
-const PIPELINES: PipelineDef[] = [ENG_PIPELINE, REVENUE_PIPELINE, CS_PIPELINE];
+const PIPELINES: PipelineDef[] = [ENG_PIPELINE, GROWTH_PIPELINE, REVENUE_PIPELINE, CS_PIPELINE];
 
 function ringPoint(index: number, total: number, center: Point, radius: number): Point {
   const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(total, 1);
@@ -735,39 +764,102 @@ interface CircuitSnapshot {
   calls: number;
   spendUsd: number | null;
   lastFailures: FailureEvent[];
+  cooldownRemainingS: number;
 }
 
-/*
- * Wiring real circuit-breaker data:
+const EMPTY_CIRCUIT: CircuitSnapshot = {
+  state: "closed",
+  failures: 0,
+  calls: 0,
+  spendUsd: null,
+  lastFailures: [],
+  cooldownRemainingS: 0,
+};
+
+function circuitStateRank(state: CircuitSnapshot["state"]): number {
+  switch (state) {
+    case "open":
+      return 2;
+    case "half-open":
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Map a fallback-ladder role to its aggregated circuit-breaker snapshot.
  *
- * The backend tracks circuit-breaker state per endpoint key
- * (`provider:base_url:model`): after 3 failures the breaker opens and the
- * endpoint is skipped for a 60 s cooldown, then goes half-open; one success
- * closes it and resets the counter. Until that state is exposed by the API,
- * this panel uses placeholder data (all roles closed, 0 failures, spend "—").
- *
- * To wire real data, replace `placeholderCircuit` with a lookup into a
- * per-role snapshot passed down from GraphPage (e.g. fetched from a new
- * `/graph/health` endpoint, or derived from `GET /metrics`
- * `staffd_model_failures_total{endpoint}` plus `GET /spend` per-role totals).
- * Each snapshot should carry:
- *   state: "closed" | "half-open" | "open"
- *   failures: recent failure count in the window
- *   calls: total calls in the window (for "N failures / last M calls")
- *   spendUsd: recent spend in USD (null renders as "—")
- *   lastFailures: [{ model, latencyMs, reason, at }] — the last 3 failures
+ * An endpoint matches a role when `endpoint.model` equals the role (exact,
+ * checked first) or starts with it (prefix, e.g. role `nemotron` matches
+ * `nemotron-3.5-lightning`). Each endpoint is claimed by at most one role:
+ * exact claims run before prefix claims in ladder order, so a more specific
+ * role (e.g. `nemotron-reasoning`) is never swallowed by a shorter role's
+ * prefix match (`nemotron`) and nothing is double-counted.
  */
-function placeholderCircuit(_role: HealthRole): CircuitSnapshot {
-  return {
-    state: "closed",
-    failures: 0,
-    calls: 100,
-    spendUsd: null,
-    lastFailures: [],
-  };
+function circuitForRole(role: HealthRole, health: GraphHealthResponse | null): CircuitSnapshot {
+  if (health === null) return EMPTY_CIRCUIT;
+
+  const endpoints = health.endpoints;
+  const used = new Set<string>();
+  const matched = new Map<HealthRole, CircuitEndpointHealth[]>();
+
+  for (const ladderRole of HEALTH_LADDER) {
+    const exact = endpoints.filter((ep) => !used.has(ep.key) && ep.model === ladderRole);
+    if (exact.length > 0) {
+      exact.forEach((ep) => used.add(ep.key));
+      matched.set(ladderRole, exact);
+    }
+  }
+
+  for (const ladderRole of HEALTH_LADDER) {
+    if (matched.has(ladderRole)) continue;
+    const prefixed = endpoints.filter((ep) => !used.has(ep.key) && ep.model.startsWith(ladderRole));
+    if (prefixed.length > 0) {
+      prefixed.forEach((ep) => used.add(ep.key));
+      matched.set(ladderRole, prefixed);
+    }
+  }
+
+  const eps = matched.get(role) ?? [];
+  if (eps.length === 0) return EMPTY_CIRCUIT;
+
+  const state = eps.reduce<CircuitSnapshot["state"]>(
+    (worst, ep) => (circuitStateRank(ep.state) > circuitStateRank(worst) ? ep.state : worst),
+    "closed",
+  );
+  const failures = eps.reduce((sum, ep) => sum + ep.failures, 0);
+  const calls = eps.reduce((sum, ep) => sum + ep.calls, 0);
+
+  const spendValues = eps
+    .map((ep) => health.model_cost_usd[ep.model])
+    .filter((value): value is number => value !== undefined);
+  const spendUsd = spendValues.length === 0 ? null : spendValues.reduce((sum, value) => sum + value, 0);
+
+  const lastFailures = eps
+    .flatMap((ep) =>
+      ep.last_failures.map((failure) => ({
+        model: failure.model,
+        latencyMs: failure.latency_ms,
+        reason: failure.reason,
+        at: failure.at,
+      })),
+    )
+    .sort((a, b) => (b.at < a.at ? -1 : b.at > a.at ? 1 : 0))
+    .slice(0, 3);
+
+  const cooldownRemainingS = state !== "closed" ? Math.max(0, ...eps.map((ep) => ep.cooldown_remaining_s)) : 0;
+
+  return { state, failures, calls, spendUsd, lastFailures, cooldownRemainingS };
 }
 
-function ModelRoutingHealth({ data }: { data: GraphResponse }) {
+function ModelRoutingHealth({
+  data,
+  health,
+}: {
+  data: GraphResponse;
+  health: ResourceState<GraphHealthResponse>;
+}) {
   const [selectedRole, setSelectedRole] = useState<HealthRole | null>(null);
 
   const snapshots = useMemo(
@@ -775,12 +867,13 @@ function ModelRoutingHealth({ data }: { data: GraphResponse }) {
       HEALTH_LADDER.map((role) => ({
         role,
         spec: data.model_roles[role],
-        circuit: placeholderCircuit(role),
+        circuit: circuitForRole(role, health.data ?? null),
       })),
-    [data],
+    [data, health.data],
   );
 
   const selected = snapshots.find((snap) => snap.role === selectedRole);
+  const unavailable = health.error !== null || (health.data === null && !health.loading);
 
   return (
     <Panel
@@ -789,10 +882,11 @@ function ModelRoutingHealth({ data }: { data: GraphResponse }) {
       className="graph-health"
     >
       <div className="graph-health__body">
-        <p className="graph-health__note">
-          Placeholder data — backend circuit-breaker state is not yet exposed by the API. Wire real
-          counts into placeholderCircuit() (see component comments).
-        </p>
+        {unavailable && (
+          <p className="graph-health__note">
+            Circuit state unavailable — GET /graph/health is not reachable.
+          </p>
+        )}
         <div className="graph-health__ladder" role="list" aria-label="Model routing health ladder">
           {snapshots.map((snap) => {
             const active = selectedRole === snap.role;
@@ -824,6 +918,11 @@ function ModelRoutingHealth({ data }: { data: GraphResponse }) {
         {selected !== undefined && (
           <div className="graph-health__detail">
             <h3 className="graph-section-title">Last failures — {selected.role}</h3>
+            {selected.circuit.state !== "closed" && selected.circuit.cooldownRemainingS > 0 && (
+              <p className="muted small-note">
+                Cooldown: {selected.circuit.cooldownRemainingS}s remaining
+              </p>
+            )}
             {selected.circuit.lastFailures.length === 0 ? (
               <p className="muted small-note">No recorded failures.</p>
             ) : (
@@ -846,7 +945,7 @@ function ModelRoutingHealth({ data }: { data: GraphResponse }) {
 
 function PipelineGraph({ pipe, byId }: { pipe: PipelineDef; byId: Map<string, GraphNode> }) {
   const retryNode = pipe.retryNode ? pipe.roles.find((role) => role.id === pipe.retryNode) : undefined;
-  const architect = pipe.roles.find((role) => role.id === "architect");
+  const retryTarget = pipe.roles.find((role) => role.id === (pipe.retryTarget ?? "architect"));
 
   return (
     <svg className="graph-pipeline__svg" viewBox="0 0 280 190" overflow="visible">
@@ -871,10 +970,10 @@ function PipelineGraph({ pipe, byId }: { pipe: PipelineDef; byId: Map<string, Gr
           />
         );
       })}
-      {retryNode && architect && (
+      {retryNode && retryTarget && (
         <path
           className="graph-pipeline-edge graph-pipeline-edge--retry"
-          d={`M${retryNode.x},${retryNode.y} Q${(retryNode.x + architect.x) / 2},0 ${architect.x},${architect.y}`}
+          d={`M${retryNode.x},${retryNode.y} Q${(retryNode.x + retryTarget.x) / 2},0 ${retryTarget.x},${retryTarget.y}`}
           fill="none"
           marker-end="url(#pipe-arrow)"
         />
@@ -943,7 +1042,15 @@ function PipelinePanel({ data }: { data: GraphResponse }) {
   );
 }
 
-function GraphView({ data, resetVersion }: { data: GraphResponse; resetVersion: number }) {
+function GraphView({
+  data,
+  health,
+  resetVersion,
+}: {
+  data: GraphResponse;
+  health: ResourceState<GraphHealthResponse>;
+  resetVersion: number;
+}) {
   const layout = useMemo(() => createLayout(data), [data]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = data.nodes.find((node) => node.id === selectedId) ?? null;
@@ -977,7 +1084,7 @@ function GraphView({ data, resetVersion }: { data: GraphResponse; resetVersion: 
       </Panel>
       <div className="graph-sidebar">
         <ModelRoutingPanel data={data} selected={selected} />
-        <ModelRoutingHealth data={data} />
+        <ModelRoutingHealth data={data} health={health} />
         <PipelinePanel data={data} />
       </div>
     </div>
@@ -994,6 +1101,12 @@ function GraphSkeleton() {
 }
 
 function TraceTimeline({ turns }: { turns: TraceTurn[] }) {
+  const [expandedTurn, setExpandedTurn] = useState<number | null>(null);
+
+  const toggle = (turnNumber: number) => {
+    setExpandedTurn((prev) => (prev === turnNumber ? null : turnNumber));
+  };
+
   return (
     <Panel title="Turn timeline" meta={<span className="mono">{turns.length} turns</span>} className="graph-timeline">
       <div className="graph-timeline__rows">
@@ -1001,8 +1114,14 @@ function TraceTimeline({ turns }: { turns: TraceTurn[] }) {
           const role = turn.role ?? "";
           const isRoute = role === "supervisor" || role.endsWith("_supervisor");
           const tools = turn.tool_calls.map((call) => call.tool).join(", ");
+          const isExpanded = expandedTurn === turn.turn;
+          const prettyToolCalls = turn.tool_calls.length > 0 ? JSON.stringify(turn.tool_calls, null, 2) : null;
           return (
-            <article key={turn.turn} className={`graph-timeline__row${isRoute ? " graph-timeline__row--route" : ""}`}>
+            <article
+              key={turn.turn}
+              className={`graph-timeline__row${isRoute ? " graph-timeline__row--route" : ""}${isExpanded ? " graph-timeline__row--expanded" : ""}`}
+              onClick={() => toggle(turn.turn)}
+            >
               <div className="graph-timeline__turn mono">#{turn.turn}</div>
               <div className="graph-timeline__role mono" title={role}>
                 {role || "—"}
@@ -1011,10 +1130,70 @@ function TraceTimeline({ turns }: { turns: TraceTurn[] }) {
               <div className="graph-timeline__latency mono">
                 {turn.latency_ms === null ? "—" : `${turn.latency_ms}ms`}
               </div>
-              <div className="graph-timeline__tools">{tools || "—"}</div>
+              <div className="graph-timeline__tools">
+                {tools || "—"}
+                <button
+                  className="graph-timeline__toggle"
+                  aria-expanded={isExpanded}
+                  aria-label={isExpanded ? `Collapse turn ${turn.turn} details` : `Expand turn ${turn.turn} details`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    toggle(turn.turn);
+                  }}
+                >
+                  {isExpanded ? "▾" : "▸"}
+                </button>
+              </div>
               <div className="graph-timeline__completion" title={turn.completion ?? ""}>
                 {turn.completion ?? "—"}
               </div>
+              {isExpanded && (
+                <div className="graph-timeline__detail">
+                  <div className="graph-timeline__detail__meta">
+                    {turn.role && (
+                      <span>
+                        <span className="graph-timeline__detail__key">role</span>{turn.role}
+                      </span>
+                    )}
+                    {turn.model && (
+                      <span>
+                        <span className="graph-timeline__detail__key">model</span>{turn.model}
+                      </span>
+                    )}
+                    {turn.provider && (
+                      <span>
+                        <span className="graph-timeline__detail__key">provider</span>{turn.provider}
+                      </span>
+                    )}
+                    {turn.latency_ms !== null && (
+                      <span>
+                        <span className="graph-timeline__detail__key">latency</span>{turn.latency_ms}ms
+                      </span>
+                    )}
+                    {turn.created_at && (
+                      <span>
+                        <span className="graph-timeline__detail__key">created</span>{turn.created_at}
+                      </span>
+                    )}
+                  </div>
+                  {turn.completion != null && turn.completion !== "" ? (
+                    <>
+                      <h3 className="graph-timeline__detail__label">Completion</h3>
+                      <div className="graph-timeline__raw" data-testid="trace-completion-detail">
+                        {turn.completion}
+                      </div>
+                    </>
+                  ) : null}
+                  {prettyToolCalls ? (
+                    <>
+                      <h3 className="graph-timeline__detail__label">Tool calls</h3>
+                      <pre className="mono graph-timeline__raw" data-testid="trace-tool-calls-detail">
+                        {prettyToolCalls}
+                      </pre>
+                    </>
+                  ) : null}
+                </div>
+              )}
             </article>
           );
         })}
@@ -1121,6 +1300,7 @@ export function GraphPage() {
   const { token, openModal } = useAuth();
   const connected = token !== null;
   const graph = useResource((signal) => api.graph(signal), [connected], { enabled: connected });
+  const health = useResource((signal) => api.graphHealth(signal), [], { pollMs: 10000 });
   const jobs = useResource((signal) => api.listJobs({ limit: 20 }, signal), [connected], { enabled: connected });
   const [resetVersion, setResetVersion] = useState(0);
   const [mode, setMode] = useState<"topology" | "trace">("topology");
@@ -1197,7 +1377,7 @@ export function GraphPage() {
             action={<Button variant="ghost" onClick={graph.reload}>Retry</Button>}
           />
         ) : mode === "topology" ? (
-          <GraphView data={graph.data} resetVersion={resetVersion} />
+          <GraphView data={graph.data} health={health} resetVersion={resetVersion} />
         ) : (
           <TraceView
             data={graph.data}

@@ -1,8 +1,10 @@
 import { NavLink } from "react-router-dom";
 import {
+  BriefcaseBusiness,
   LayoutList,
   MessageSquare,
   Mic,
+  Network,
   Server,
   Settings,
   SquarePen,
@@ -24,6 +26,8 @@ const NAV_ITEMS: readonly NavItem[] = [
   { to: "/run", label: "New run", icon: SquarePen },
   { to: "/chat", label: "Chat", icon: MessageSquare },
   { to: "/system", label: "System", icon: Server },
+  { to: "/graph", label: "Graph", icon: Network },
+  { to: "/crm", label: "CRM", icon: BriefcaseBusiness },
   { to: "/a2a", label: "A2A", icon: Waypoints },
   { to: "/voice", label: "Voice", icon: Mic },
   { to: "/settings", label: "Settings", icon: Settings },
@@ -67,6 +71,24 @@ export function Rail() {
         role="status"
         aria-label={healthLabel}
       />
+    </nav>
+  );
+}
+
+export function BottomNav() {
+  return (
+    <nav className="bottom-nav" aria-label="Bottom navigation">
+      {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+        <NavLink
+          key={to}
+          to={to}
+          end={to === "/"}
+          className={({ isActive }) => `bottom-nav__item${isActive ? " bottom-nav__item--active" : ""}`}
+        >
+          <Icon size={18} strokeWidth={1.8} aria-hidden="true" />
+          <span className="bottom-nav__label">{label}</span>
+        </NavLink>
+      ))}
     </nav>
   );
 }

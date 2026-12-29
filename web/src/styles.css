@@ -742,9 +742,8 @@ button {
 .table-wrap {
   border: 1px solid var(--border);
   border-radius: var(--radius-panel);
-  /* Scroll wide tables instead of clipping columns on narrow screens. */
-  overflow-x: auto;
-  overflow-y: hidden;
+  /* Scroll both axes instead of clipping columns or rows. */
+  overflow: auto;
   background: var(--panel);
 }
 
@@ -2064,6 +2063,284 @@ button {
   }
 }
 
+.bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 72px;
+  border-top: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel) 92%, var(--canvas));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  display: none;
+  align-items: center;
+  justify-content: space-around;
+  gap: 8px;
+  z-index: 45;
+  padding: 8px 6px calc(8px + env(safe-area-inset-bottom, 0));
+}
+
+.bottom-nav__item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  text-decoration: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+  padding: 6px;
+  border-radius: var(--radius-control);
+  transition: color 0.12s ease, background 0.12s ease;
+}
+
+.bottom-nav__item:hover {
+  color: var(--text);
+  background: var(--panel-hover);
+}
+
+.bottom-nav__item--active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.bottom-nav__label {
+  white-space: nowrap;
+}
+
+@media (max-width: 768px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell__main {
+    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0));
+  }
+
+  .rail {
+    display: none;
+  }
+
+  .bottom-nav {
+    display: flex;
+  }
+
+  .page {
+    padding: 12px;
+  }
+
+  .page-header {
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .page-header__title {
+    font-size: 17px;
+    white-space: normal;
+  }
+
+  .page-header__id {
+    font-size: 11px;
+  }
+
+  .toolbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .toolbar__spacer {
+    display: none;
+  }
+
+  .status-filters {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .status-pill {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .search-input,
+  .thread-input,
+  .backend-select,
+  .wake-input,
+  .decision-input {
+    width: 100%;
+    max-width: none;
+  }
+
+  .chat__controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .chat__thread {
+    padding: 12px;
+  }
+
+  .chat__composer {
+    padding: 8px 12px 10px;
+  }
+
+  .segmented {
+    width: 100%;
+  }
+
+  .segmented__option {
+    flex: 1;
+    text-align: center;
+  }
+
+  .composer__row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+  }
+
+  .jobs-table {
+    min-width: 640px;
+  }
+
+  .jobs-table th,
+  .jobs-table td {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .jobs-table__prompt {
+    max-width: 180px;
+  }
+
+  .job-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .job-sidebar {
+    position: static;
+    top: auto;
+  }
+
+  .grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .action-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .action-bar .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .field--inline {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .facts {
+    grid-template-columns: 1fr;
+  }
+
+  .settings-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .approval-card__controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .approval-card__controls .btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .approval-banner__controls {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .modal-overlay {
+    padding: 12px;
+  }
+
+  .modal {
+    max-width: 100%;
+  }
+
+  .back-link {
+    font-size: 11px;
+  }
+
+  .job-card {
+    min-width: auto;
+    width: 100%;
+  }
+
+  .graph-layout,
+  .run-layout,
+  .voice-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 375px) {
+  .page {
+    padding: 10px;
+  }
+
+  .page-header {
+    padding: 6px 10px;
+  }
+
+  .page-header__title {
+    font-size: 16px;
+  }
+
+  .chat__controls {
+    padding: 6px 10px;
+  }
+
+  .chat__thread {
+    padding: 10px;
+  }
+
+  .chat__composer {
+    padding: 6px 10px 8px;
+  }
+
+  .jobs-table th,
+  .jobs-table td {
+    padding: 7px 8px;
+    font-size: 11px;
+  }
+
+  .modal-overlay {
+    padding: 8px;
+  }
+}
+
 .chat__notice {
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -2368,4 +2645,931 @@ button {
   color: var(--accent);
   border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
   background: var(--accent-soft);
+}
+
+/* ==========================================================================
+   Voice controls + mic panel
+   ========================================================================== */
+
+.voice-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.voice-controls__desc {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.wake-editor {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wake-input {
+  width: 220px;
+}
+
+.mic-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mic-panel__record-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mic-panel__warning {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--status-awaiting-approval);
+}
+
+.mic-panel__send {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mic-record {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.mic-record:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-strong);
+}
+
+.mic-record:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mic-record:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mic-record--recording {
+  color: var(--status-failed);
+  border-color: color-mix(in srgb, var(--status-failed) 50%, var(--border));
+  background: color-mix(in srgb, var(--status-failed) 10%, transparent);
+}
+
+.mic-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.mic-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--status-failed);
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+
+.speech-note {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.speak-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.speak-btn:hover:not(:disabled) {
+  color: var(--text);
+  background: var(--panel-hover);
+}
+
+.speak-btn--active {
+  color: var(--accent);
+}
+
+.speak-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.speak-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* ==========================================================================
+   Agent graph
+   ========================================================================== */
+
+.graph-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.graph-sidebar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+
+.graph-topology {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.graph-topology .panel__body {
+  padding: 0;
+}
+
+.graph-canvas {
+  background: var(--canvas);
+}
+
+.graph-canvas__svg {
+  display: block;
+  width: 100%;
+  height: min(700px, calc(100dvh - 220px));
+  min-height: 420px;
+  touch-action: none;
+  user-select: none;
+}
+
+.graph-canvas__background {
+  fill: var(--canvas);
+  cursor: grab;
+}
+
+.graph-canvas__background:active {
+  cursor: grabbing;
+}
+
+.graph-edge {
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: opacity 0.12s ease, stroke 0.12s ease;
+}
+
+.graph-edge--route {
+  stroke: var(--border-strong);
+}
+
+.graph-edge--member {
+  stroke: var(--muted);
+  stroke-dasharray: 4 4;
+  opacity: 0.55;
+}
+
+.graph-edge--active {
+  stroke: var(--accent);
+  opacity: 1;
+}
+
+.graph-edge--dim {
+  opacity: 0.12;
+}
+
+.graph-node {
+  cursor: grab;
+  transition: opacity 0.12s ease;
+}
+
+.graph-node:active {
+  cursor: grabbing;
+}
+
+.graph-node__circle {
+  stroke: transparent;
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 0.12s ease;
+}
+
+.graph-node--supervisor .graph-node__circle {
+  fill: var(--accent);
+}
+
+.graph-node--staff .graph-node__circle {
+  fill: var(--text);
+}
+
+.graph-node--pod .graph-node__circle {
+  fill: var(--status-running);
+}
+
+.graph-node--assistant .graph-node__circle {
+  fill: var(--muted);
+}
+
+.graph-node--approval .graph-node__circle {
+  fill: var(--status-awaiting-approval);
+}
+
+.graph-node--active .graph-node__circle,
+.graph-node:focus-visible .graph-node__circle {
+  stroke: var(--accent);
+}
+
+.graph-node:focus-visible {
+  outline: none;
+}
+
+.graph-node:focus-visible .graph-node__circle {
+  stroke-width: 3;
+}
+
+.graph-node--dim {
+  opacity: 0.18;
+}
+
+.graph-node__label {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.graph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.graph-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-legend__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.graph-legend__dot--supervisor {
+  background: var(--accent);
+}
+
+.graph-legend__dot--staff {
+  background: var(--text);
+}
+
+.graph-legend__dot--pod {
+  background: var(--status-running);
+}
+
+.graph-legend__dot--assistant {
+  background: var(--muted);
+}
+
+.graph-legend__dot--approval {
+  background: var(--status-awaiting-approval);
+}
+
+.graph-legend__line {
+  width: 18px;
+  border-top: 1px solid var(--border-strong);
+}
+
+.graph-legend__line--member {
+  border-top-color: var(--muted);
+  border-top-style: dashed;
+}
+
+.graph-routing__body {
+  min-height: 0;
+  max-height: calc(100dvh - 160px);
+  overflow-y: auto;
+  scrollbar-color: var(--border) transparent;
+  scrollbar-width: thin;
+}
+
+.graph-routes,
+.graph-details {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.graph-route {
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.graph-route:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.graph-route__node {
+  margin-bottom: 4px;
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.graph-route__chain,
+.graph-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.graph-route__chain {
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.graph-route__arrow {
+  color: var(--muted);
+}
+
+.graph-local {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  background: var(--panel-hover);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1;
+}
+
+.graph-fallbacks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding-left: 12px;
+}
+
+.graph-fallback {
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.graph-section-title {
+  margin-bottom: 8px;
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.graph-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.graph-skeleton__chain {
+  width: 55%;
+}
+
+@media (max-width: 1100px) {
+  .graph-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .graph-routing__body {
+    max-height: 440px;
+  }
+
+  .graph-canvas__svg {
+    min-height: 360px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-edge,
+  .graph-node,
+  .graph-node__circle {
+    transition: none;
+  }
+}
+
+/* ==========================================================================
+   Model routing health panel (circuit breaker state for the fallback ladder)
+   ========================================================================== */
+
+.graph-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.graph-side > * {
+  min-height: 0;
+}
+
+.graph-health__body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.graph-health__note {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 6px 10px;
+  background: color-mix(in srgb, var(--panel-hover) 50%, transparent);
+}
+
+.graph-health__ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.graph-health__rung {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-body);
+  font-size: 11px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.graph-health__rung:last-child {
+  border-bottom: 0;
+}
+
+.graph-health__rung:hover {
+  background: var(--panel-hover);
+}
+
+.graph-health__rung:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.graph-health__rung--active {
+  background: var(--accent-soft);
+}
+
+.graph-health__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.graph-health__dot--closed {
+  background: var(--status-done);
+}
+
+.graph-health__dot--half-open {
+  background: var(--status-awaiting-approval);
+}
+
+.graph-health__dot--open {
+  background: var(--status-failed);
+}
+
+.graph-health__role {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.graph-health__model {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.graph-health__failures {
+  color: var(--muted);
+  font-size: 10.5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.graph-health__spend {
+  color: var(--muted);
+  font-size: 10.5px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.graph-health__detail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  padding: 10px;
+  margin-top: 10px;
+}
+
+.graph-health__failures {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.graph-health__failure {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  font-size: 11px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--panel-hover) 50%, transparent);
+}
+
+/* ==========================================================================
+   Trace view (job dispatch trace overlay + turn timeline)
+   ========================================================================== */
+
+.graph-trace-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.graph-trace-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 440px;
+}
+
+.graph-trace-hint {
+  color: var(--muted);
+  font-size: 12px;
+  font-family: var(--font-mono);
+  max-width: 46ch;
+  line-height: 1.55;
+}
+
+/* Traced nodes get a brighter accent ring on top of their kind fill. */
+.graph-node--traced .graph-node__circle {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+
+/* Visit-count badge drawn at the top-right of a traced node. */
+.graph-trace-badge {
+  fill: var(--accent);
+  pointer-events: none;
+}
+
+.graph-trace-badge__count {
+  fill: #0b0d10;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  pointer-events: none;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+
+/* Traversal path: consecutive turns (role[i] -> role[i+1]) in the accent color. */
+.graph-trace-path {
+  stroke: var(--accent);
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.85;
+}
+
+/* Pipeline overlay edges - dashed accent lines, distinct from solid route/member edges. */
+.graph-pipeline-edge {
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 5 3;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.9;
+}
+
+.graph-pipeline-edge--retry {
+  stroke-dasharray: 2 2;
+  opacity: 0.6;
+}
+
+.graph-pipeline-node {
+  cursor: default;
+}
+
+.graph-pipeline-node__circle {
+  fill: var(--panel);
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.graph-pipeline-node--retry .graph-pipeline-node__circle {
+  stroke: var(--status-awaiting-approval);
+}
+
+.graph-pipeline-retry {
+  fill: var(--status-awaiting-approval);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.graph-pipeline-node__label {
+  fill: var(--text);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  pointer-events: none;
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 2.5px;
+  stroke-linejoin: round;
+}
+
+/* Pipeline panel (right sidebar, below model routing). */
+.graph-pipelines__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.graph-pipeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 10px;
+  background: var(--panel-hover);
+}
+
+.graph-pipeline__head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.graph-pipeline__title {
+  font-family: var(--font-heading);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.graph-pipeline__svg {
+  width: 100%;
+  height: 190px;
+  display: block;
+  overflow: visible;
+}
+
+.graph-pipeline__line {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.6;
+  padding: 6px 8px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--panel) 60%, var(--canvas));
+  white-space: pre-wrap;
+}
+
+.graph-pipeline__roles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.graph-pipeline__role {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.graph-pipeline__role-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+/* Turn timeline panel. */
+.graph-timeline__rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: calc(100dvh - 340px);
+  overflow-y: auto;
+  scrollbar-color: var(--border) transparent;
+  scrollbar-width: thin;
+}
+
+.graph-timeline__row {
+  display: grid;
+  grid-template-columns: 40px 150px 110px 70px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel);
+}
+
+.graph-timeline__row--route {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--panel));
+}
+
+.graph-timeline__turn {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.graph-timeline__role {
+  color: var(--text);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.graph-timeline__row--route .graph-timeline__role {
+  color: var(--accent);
+}
+
+.graph-timeline__model {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.graph-timeline__latency {
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.graph-timeline__tools {
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.graph-timeline__completion {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--text) 85%, var(--muted));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.graph-timeline__row--expanded {
+  border-color: var(--border-strong);
+}
+
+.graph-timeline__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  line-height: 1;
+  padding: 0 2px;
+}
+.graph-timeline__toggle:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.graph-timeline__toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.graph-timeline__detail {
+  grid-column: 1 / -1;
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--panel-hover);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.graph-timeline__detail__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.graph-timeline__detail__key {
+  color: color-mix(in srgb, var(--text) 60%, var(--muted));
+  margin-right: 4px;
+}
+
+.graph-timeline__detail__label {
+  margin: 0 0 4px;
+  font-size: 11px;
+  color: var(--text);
+}
+
+.graph-timeline__raw {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text);
+  max-height: 40vh;
+  overflow: auto;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--canvas);
 }

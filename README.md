@@ -434,9 +434,20 @@ servers:
 | `name` | Server id; tools are namespaced `<name>__<tool>` |
 | `command` | argv of the stdio server process (no shell) |
 | `env` | Extra environment variables for the process (optional) |
+| `env_allowlist` | Extra parent env var names this server may inherit, on top of the built-in minimal allowlist (optional; `None` = default) |
 | `enabled` | Start this server (default `true`) |
 | `read_only_tools` | Glob patterns for tools that may run immediately |
 | `approval_tools` | Glob patterns for tools that require approval (`*` by default) |
+
+**Environment isolation.** staffd runs with secrets exported from
+`~/.xnch/config/env/secrets.env`, and MCP servers are third-party `uvx`/`npx`
+processes. Each MCP child process therefore inherits only a minimal allowlist
+(`PATH`, `HOME`, `TMPDIR`/`TMP`/`TEMP`, `LANG`, `LC_ALL`, `LC_CTYPE`, `USER`,
+`LOGNAME`, `SHELL`, `TERM`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, and
+the Windows equivalents) plus the server's own `env` from `mcp.yaml`. It never
+inherits the full `os.environ`. Use `env_allowlist` to opt in to specific parent
+variables when a server truly needs one.
 
 **Only stdio servers are supported.** Remote HTTP/SSE MCP endpoints are out of
 scope - bridge them locally with a stdio server if needed. Enabled servers are
@@ -477,7 +488,11 @@ skills: {dirs: [~/.agents/skills], max_chars: 8000}
 ```
 
 Discovery is deterministic: when two dirs define the same name, the first dir wins. The supervisor can
-pull a skill into the conversation with the `load_skill` tool. Skill bodies are untrusted text: they can
+pull a skill into the conversation with the `load_skill` tool, and its prompt includes a bounded catalog
+of the available skills (name + one-line description, `skill_catalog()`, default 40 entries / 3000 chars)
+so it knows what exists before choosing. `dispatch_agent` accepts an optional `skills` list: the named
+skill bodies are resolved with `skill_blocks()` and prepended to the sub-agent's prompt (unknown names
+are reported in a note instead of failing). Skill bodies are untrusted text: they can
 inform the model but grant no permissions - every action still runs through the tool policy.
 
 ## Subagent dispatch
@@ -485,17 +500,82 @@ inform the model but grant no permissions - every action still runs through the 
 The supervisor can delegate to another staff agent with
 `{"tool": "dispatch_agent", "args": {"agent": "<staff>", "prompt": "<task>"}}`. Each dispatch runs in an
 isolated sub-thread (`<thread>:sub:<id>`), returns its result as a tool observation, and is depth-limited
-(`MAX_DISPATCH_DEPTH = 2`) to prevent runaway recursion.
+(`MAX_DISPATCH_DEPTH = 2`) to prevent runaway recursion. An optional `"skills": ["<skill-name>", ...]`
+argument loads those skills into the sub-agent's prompt (the catalog in the supervisor prompt lists what
+exists).
+
+## Tool loop behavior
+
+Every staff node runs its model through `staff/tool_loop.py::run_tool_loop`:
+
+- **Tool protocol**: the model replies with `{"tool": "<name>", "args": {...}}`; the loop parses the first
+  allowed tool call, validates its arguments per role, runs it, and feeds the result back as a
+  `Tool result:` message (up to `MAX_TOOL_ROUNDS = 6` rounds).
+- **Output cap**: every tool observation is truncated centrally to `MAX_TOOL_OUTPUT_CHARS = 8000`
+  characters (`truncate_tool_output`, appending `[truncated]`), regardless of which tool produced it -
+  shell, fleet, web search, rag, MCP or toolset tools.
+- **Correction turns**: an unknown tool name, invalid arguments, or a native XML `<tool_call>` frame
+  does not end the turn immediately - the model is told exactly what was wrong and gets another round.
+  If it never recovers, the loop ends with `invalid tool call: ...` (or the tool-round-limit message) and
+  never hands a raw tool-call frame back as the answer.
+- **Approvals and cancellation**: `ApprovalRequired` stops the loop and returns the pending approval;
+  `JobCancelled` propagates; a plain final answer is returned as the result.
+- **Anti-fabrication**: if no tool ran and the answer looks like command output, it is suffixed with
+  `[unverified - no tool was executed in this turn]`.
+- **opencode_dispatch spend recording**: the `opencode_dispatch` tool records a spend row
+  (provider `opencode`, role = calling staff, model from `opencode.model`, input/output
+  char-based token estimate) and checks the spend budget before running. If the daily/monthly
+  budget cap would be exceeded, `BudgetExceeded` is raised and the runner is not called.
+  The char-based token estimate uses `estimate_tokens(chars) = (chars + 3) // 4`.
+- **Anti-fabrication**: if no tool ran and the answer looks like command output, it is suffixed with
+  `[unverified - no tool was executed in this turn]`.
+
+## Doctor
+
+`python -m staffd.doctor` validates configuration and environment without starting the server:
+
+```bash
+cd ~/xnchSystems/staffd
+.venv/bin/python -m staffd.doctor                 # uses ./config
+.venv/bin/python -m staffd.doctor --config-dir /path/to/config
+```
+
+It loads every YAML config, checks that each staff `model_role` /
+`models.default_role` / `chat_models` target exists, resolves each model role's
+fallback chain against the current environment (reporting missing env var
+names, never their values), probes `llm-stack` endpoints, checks permissions
+roles, enabled MCP commands, skill discovery, cron expressions, toolset
+assignments, workspace paths and the `opencode` binary. Lines are prefixed
+`PASS` / `WARN` / `FAIL`; the exit code is `1` if anything failed, `0`
+otherwise. `run_doctor()` is also importable and returns a `DoctorReport`.
 
 ## Approvals
 
 When an approval-classified tool is invoked - e.g. an MCP tool matching `approval_tools` (the default for
 anything not read-only) - the tool raises `ApprovalRequired` instead of executing. The graph routes to the
 approval node, which writes `drafts/<slug>.md` with `Status: pending approval` and interrupts the job.
-`POST /resume` (or `/jobs/{id}/resume`) with an affirmative decision (`yes`/`y`/`approve`) executes the
-tool exactly once through `McpRegistry.execute_approved`; anything else marks the draft rejected and
-nothing runs. Forbidden tools (LinkedIn `send_message` / `connect_with_person` shapes) are never
-registered and can never reach the approval node.
+An affirmative resume (`POST /resume` with `yes`/`y`/`approve`) triggers a compliance scan
+of the draft text via `src/staffd/compliance.py::scan_text` before any tool execution:
+
+- **`secret:` / `policy:` findings block execution.** If the scan finds secret patterns
+  (openai-style key `sk-...`, GitHub token, AWS key, private key block, bearer token, Slack token)
+  or policy markers (`linkedin_send_message`, `connect_with_person`), the draft is marked
+  `Status: blocked by compliance scan <timestamp>` and the tool **never executes**. No receipt
+  file is written, and the job result returns `"blocked by compliance scan: <findings>"`. The
+  registry's `execute_approved` is not called.
+
+- **`pii:` findings are logged only.** If the scan finds PII patterns (email address, phone number)
+  but no blocking secrets/policy, a warning is logged (`logger.warning("approval pii findings...")`)
+  and execution proceeds normally. Recipient email addresses in outbound drafts are expected PII.
+
+- **Clean drafts behave as before.** If no findings are raised, the draft is marked
+  `Status: approved <timestamp>` and the tool executes exactly once through
+  `McpRegistry.execute_approved`, with the result surfaced in the job result.
+
+Forbidden tools (LinkedIn `send_message` / `connect_with_person` shapes) are never registered
+and can never reach the approval node.
+
+...
 
 ## Toolsets
 
@@ -812,5 +892,6 @@ Export for training or debugging:
 
 Retention is applied by an operator-run prune: `service.trace_retention_days: 30` in
 `config/staff.yaml` is the documented default for `--days`, and automatic pruning is a
-follow-up. Streaming runs (`/run/stream`, `/chat/stream`) are not traced yet - the trace
-context must be set inside the streaming thread.
+follow-up. Streaming runs (`/run/stream`, `/chat/stream`) are not traced yet - `/run/stream`
+executes the graph synchronously in a worker thread, so the trace context must be set inside
+that thread.

@@ -74,9 +74,11 @@ are transcribed from the backend route handlers and the `Job` model.
 - Chat with local models and staff roles is sync-only or background; opencode
   backends are sync-only and their replies are not written to the thread
   checkpoint (the UI says so next to the reply).
-- Stream mode depends on `POST /run/stream`. On the current staffd build that
-  endpoint reports `The SqliteSaver does not support async methods` as an SSE
-  `error` event (sync checkpointer under async graph iteration); the console
-  renders the error correctly. The event rendering was verified against a mock
-  SSE server emitting the documented frames.
+- Stream mode uses `POST /run/stream`, which invokes the graph synchronously in a
+  worker thread on the sync `SqliteSaver` checkpointer
+  (`graph.stream(..., stream_mode=["tasks", "values"])`) and emits
+  `agent_started`, `agent_finished`, `tool_called` (tool name only), and `final`
+  SSE events; failures arrive as an `error` event. Verified against the live
+  `SqliteSaver` regression test `test_run_stream_emits_agent_tool_and_final_events`
+  in `tests/test_api.py`.
 

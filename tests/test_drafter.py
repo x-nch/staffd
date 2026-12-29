@@ -77,6 +77,32 @@ def test_write_draft_writes_under_briefings(tmp_path):
     assert not (tmp_path / "drafts/weekly.md").exists()
 
 
+def test_write_draft_refuses_to_overwrite_without_flag(tmp_path):
+    _configure(tmp_path)
+    workspace.write_draft.invoke({"slug": "note", "content": "first", "role": "drafter"})
+    out = workspace.write_draft.invoke({"slug": "note", "content": "second", "role": "drafter"})
+    assert out.startswith("refused:")
+    assert (tmp_path / "drafts/note.md").read_text() == "first"
+
+    out = workspace.write_draft.invoke(
+        {"slug": "note", "content": "second", "role": "drafter", "overwrite": True}
+    )
+    assert out.startswith("wrote ")
+    assert (tmp_path / "drafts/note.md").read_text() == "second"
+
+
+def test_write_draft_never_overwrites_pending_approval(tmp_path):
+    _configure(tmp_path)
+    path = tmp_path / "drafts/outbound.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Send email\nStatus: pending approval\nTarget: x\n---\nbody\n")
+    with pytest.raises(PermissionDenied):
+        workspace.write_draft.invoke(
+            {"slug": "outbound", "content": "new", "role": "drafter", "overwrite": True}
+        )
+    assert "Status: pending approval" in path.read_text()
+
+
 def test_write_draft_rejects_unknown_kind(tmp_path):
     _configure(tmp_path)
 

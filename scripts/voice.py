@@ -35,6 +35,7 @@ import threading
 import time
 import wave
 from collections import deque
+from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -114,7 +115,8 @@ def write_state(path: Path, **fields) -> None:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
         pass
-    data.update(fields, updated_at=time.strftime("%Y-%m-%dT%H:%M:%S"))
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    data.update(fields, updated_at=stamp)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2))
@@ -175,9 +177,12 @@ class Capture:
 
 
 def record_utterance(
-    cap: Capture, args: argparse.Namespace
+    cap: Capture, args: argparse.Namespace, vad: bool = True
 ) -> tuple[bytes, float] | None:
-    """Block until one utterance ends; return (wav, speech_seconds) or None."""
+    """Block until one utterance ends; return (wav, speech_seconds) or None.
+
+    With ``vad`` off it records a fixed window instead of gating on energy.
+    """
     cap.start()
     try:
         # The speaker tail from the previous reply is still in the room.
@@ -191,10 +196,16 @@ def record_utterance(
         speaking = False
         stop_after = int(args.silence / CHUNK_S)
         max_chunks = int(args.max_utterance / CHUNK_S)
+        window_chunks = int(args.window / CHUNK_S)
         while True:
             chunk = cap.read_chunk()
             if not chunk:
                 return None
+            if not vad:
+                utter += chunk
+                if len(utter) // 2 >= window_chunks * int(SAMPLE_RATE * CHUNK_S):
+                    break
+                continue
             level = rms(chunk)
             gate = max(args.threshold, noise * args.noise_factor)
             if not speaking:
@@ -374,7 +385,7 @@ def main() -> None:
         "--style",
         default=(
             "Voice mode: reply in at most two short spoken sentences, plain text "
-            "only - no markdown, lists, or code. /no_think"
+            "only - no markdown, lists, code, or emojis. /no_think"
         ),
         help="ephemeral instruction for the model (not persisted)",
     )
@@ -385,6 +396,8 @@ def main() -> None:
     p.add_argument("--pre-roll", type=float, default=0.3, help="audio kept before speech starts")
     p.add_argument("--tail-guard", type=float, default=0.3, help="audio discarded after playback")
     p.add_argument("--max-utterance", type=float, default=30.0)
+    p.add_argument("--window", type=float, default=8.0,
+                   help="fixed capture window when VAD is switched off")
     p.add_argument("--once", action="store_true", help="one utterance, then exit")
     p.add_argument("--no-stream", dest="stream", action="store_false",
                    help="wait for the whole reply instead of sentence-streamed TTS")
@@ -401,13 +414,16 @@ def main() -> None:
     session_until = 0.0
     with httpx.Client() as client:
         while True:
-            if control(args.control_file).get("muted"):
+            ctl = control(args.control_file)
+            if ctl.get("muted"):
                 write_state(args.state_file, state="muted")
                 time.sleep(0.5)
                 continue
+            live_vad = bool(ctl.get("vad", True))
+            live_wake = ctl.get("wake", args.wake)
             t0 = time.monotonic()
-            write_state(args.state_file, state="listening")
-            captured = record_utterance(cap, args)
+            write_state(args.state_file, state="listening", vad=live_vad)
+            captured = record_utterance(cap, args, vad=live_vad)
             endpoint = time.monotonic() - t0
             if captured is None:
                 if args.once:
@@ -424,7 +440,7 @@ def main() -> None:
                 if args.once:
                     return
                 continue
-            matched, command = wake_match(text, args.wake)
+            matched, command = wake_match(text, live_wake)
             if not matched and time.monotonic() >= session_until:
                 print(f"[wake] ignored {text!r}", flush=True)
                 if args.once:

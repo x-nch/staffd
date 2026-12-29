@@ -54,3 +54,49 @@ def discover_skills(dirs: list[Path]) -> dict[str, SkillInfo]:
                 SkillInfo(name, description if isinstance(description, str) else "", path, body),
             )
     return found
+
+
+def skill_catalog(
+    skills: dict[str, SkillInfo],
+    max_entries: int = 40,
+    max_chars: int = 3000,
+) -> str:
+    """A bounded list of available skills (name + one-line description).
+
+    This is what the supervisor sees so it knows which skills exist before
+    choosing to call ``load_skill`` or pass one to ``dispatch_agent``. Returns
+    "" when there are no skills or nothing fits in the budget.
+    """
+    if not skills:
+        return ""
+    header = "Available skills (load one with load_skill or pass it to dispatch_agent):"
+    lines = [header]
+    used = len(header)
+    for name in sorted(skills):
+        if len(lines) - 1 >= max_entries:
+            break
+        description = " ".join(skills[name].description.split())[:120]
+        line = f"- {name}: {description}" if description else f"- {name}"
+        if used + len(line) + 1 > max_chars:
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines) if len(lines) > 1 else ""
+
+
+def skill_blocks(
+    skills: dict[str, SkillInfo],
+    names: list[str],
+    max_chars: int = 8000,
+) -> list[str]:
+    """Resolve skill names into ``# Skill: <name>`` blocks, in the requested order.
+
+    Unknown names are skipped (the caller reports them separately).
+    """
+    blocks: list[str] = []
+    for name in names:
+        info = skills.get(name)
+        if info is None:
+            continue
+        blocks.append(f"# Skill: {name}\n{info.body[:max_chars]}")
+    return blocks

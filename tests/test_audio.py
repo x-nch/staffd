@@ -84,3 +84,34 @@ async def test_backend_error_raises_audio_error():
         await audio.transcribe("http://stack", filename="a.wav", data=b"x",
                                content_type="audio/wav", timeout=5, client=client)
     await client.aclose()
+
+
+def test_to_wav_decodes_browser_formats(monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    def fake_run(argv, **kwargs):
+        Path(argv[-1]).write_bytes(b"RIFFfakewav")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(audio.shutil, "which", lambda name: "/opt/homebrew/bin/ffmpeg")
+    monkeypatch.setattr(audio.subprocess, "run", fake_run)
+
+    data, filename, content_type = audio.to_wav(b"webm-bytes", "rec.webm", "audio/webm")
+    assert data == b"RIFFfakewav"
+    assert filename == "utterance.wav"
+    assert content_type == "audio/wav"
+
+
+def test_to_wav_passthrough_and_decode_failure(monkeypatch):
+    import subprocess
+
+    assert audio.to_wav(b"x", "a.wav", "audio/wav") == (b"x", "a.wav", "audio/wav")
+    monkeypatch.setattr(audio.shutil, "which", lambda name: "/opt/homebrew/bin/ffmpeg")
+    monkeypatch.setattr(
+        audio.subprocess,
+        "run",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, b"", b"bad input"),
+    )
+    with pytest.raises(audio.AudioError, match="could not decode"):
+        audio.to_wav(b"nope", "rec.webm", "audio/webm")

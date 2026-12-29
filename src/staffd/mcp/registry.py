@@ -113,7 +113,11 @@ class McpRegistry:
         for spec in self._servers:
             if not spec.enabled or spec.name in self._clients:
                 continue
-            client = McpClient(spec.command, env=spec.env or None)
+            client = McpClient(
+                spec.command,
+                env=spec.env or None,
+                env_allowlist=spec.env_allowlist,
+            )
             try:
                 client.start()
                 listed = client.list_tools()

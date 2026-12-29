@@ -132,3 +132,61 @@ def test_client_rejects_garbage_without_hanging(bad):
     with pytest.raises(McpError):
         c.start()
     assert time.monotonic() - started < 5
+
+
+def test_client_only_passes_allowlisted_parent_env(monkeypatch):
+    """Secrets in staffd's environment (secrets.env) must not reach MCP servers."""
+    monkeypatch.setenv("STAFFD_SECRET_CANARY", "must-not-leak")
+    monkeypatch.setenv("STAFFD_ALLOWED_VAR", "visible")
+    code = (
+        "import json, os, sys\n"
+        "for line in sys.stdin:\n"
+        "    msg = json.loads(line)\n"
+        "    if msg.get('id') is None:\n"
+        "        continue\n"
+        "    if msg.get('method') == 'tools/list':\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'tools': ["
+        "{'name': 'canary', 'description': 'x'}, {'name': 'allowed', 'description': 'y'}]}}), flush=True)\n"
+        "    elif msg.get('params', {}).get('name') == 'canary':\n"
+        "        text = os.environ.get('STAFFD_SECRET_CANARY', 'MISSING')\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'content': [{'type': 'text', 'text': text}]}}), flush=True)\n"
+        "    elif msg.get('params', {}).get('name') == 'allowed':\n"
+        "        text = os.environ.get('STAFFD_ALLOWED_VAR', 'MISSING')\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'content': [{'type': 'text', 'text': text}]}}), flush=True)\n"
+        "    else:\n"
+        "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {}}), flush=True)\n"
+    )
+    c = McpClient(
+        [sys.executable, "-c", code],
+        timeout=5,
+        env_allowlist=["STAFFD_ALLOWED_VAR"],
+    )
+    c.start()
+    try:
+        assert c.call_tool("canary", {}) == "MISSING"
+        assert c.call_tool("allowed", {}) == "visible"
+    finally:
+        c.stop()
+
+
+def test_build_child_env_filters_base_env():
+    from staffd.mcp.client import build_child_env
+
+    base = {
+        "PATH": "/usr/bin",
+        "HOME": "/home/x",
+        "SECRET_TOKEN": "s3cret",
+        "STAFFD_CUSTOM": "yes",
+        "EXPECTED": "kept",
+    }
+    env = build_child_env(
+        {"STAFFD_CUSTOM": "set-by-config"},
+        env_allowlist=["EXPECTED", "STAFFD_CUSTOM"],
+        base_env=base,
+    )
+    assert env == {
+        "EXPECTED": "kept",
+        "STAFFD_CUSTOM": "set-by-config",
+    }
+    assert "SECRET_TOKEN" not in env
+    assert "PATH" not in env  # explicit allowlist replaces the default set

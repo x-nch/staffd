@@ -5,10 +5,44 @@ staffd proxies: whisper for transcription, kokoro for synthesis. These are
 local-only calls - the base URL comes from operator config, never from a model.
 """
 
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
 import httpx
 
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
 MAX_TTS_CHARS = 2000
+
+_WAV_TYPES = {"audio/wav", "audio/x-wav", "audio/wave", "audio/wave; codecs=1"}
+
+
+def to_wav(data: bytes, filename: str, content_type: str) -> tuple[bytes, str, str]:
+    """Decode a browser recording (webm/opus, ogg, mp4) to 16 kHz mono wav.
+
+    llm-stack's whisper expects a format it can decode; MediaRecorder emits
+    webm/opus, which it cannot. ffmpeg on this Mac does the conversion.
+    """
+    if content_type in _WAV_TYPES or filename.lower().endswith(".wav"):
+        return data, filename, content_type or "audio/wav"
+    if shutil.which("ffmpeg") is None:
+        raise AudioError("ffmpeg is required to decode non-wav audio")
+    suffix = Path(filename).suffix or ".webm"
+    with tempfile.NamedTemporaryFile(suffix=suffix) as src:
+        src.write(data)
+        src.flush()
+        out = src.name + ".wav"
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", src.name,
+             "-ar", "16000", "-ac", "1", out],
+            capture_output=True,
+        )
+        if proc.returncode != 0:
+            raise AudioError(f"could not decode audio: {proc.stderr.decode()[:200]}")
+        wav = Path(out).read_bytes()
+        Path(out).unlink(missing_ok=True)
+    return wav, "utterance.wav", "audio/wav"
 
 
 class AudioError(Exception):
@@ -28,6 +62,7 @@ async def transcribe(
         raise AudioError("empty audio upload")
     if len(data) > MAX_AUDIO_BYTES:
         raise AudioError(f"audio upload exceeds {MAX_AUDIO_BYTES} bytes")
+    data, filename, content_type = to_wav(data, filename, content_type)
     own = client is None
     client = client or httpx.AsyncClient()
     try:

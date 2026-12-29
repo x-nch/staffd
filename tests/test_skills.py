@@ -152,3 +152,45 @@ def test_non_string_name_does_not_crash(tmp_path):
     skills = discover_skills([tmp_path])
     assert skills["weird"].name == "weird"
     assert skills["weird"].description == ""
+
+
+def test_skill_catalog_is_bounded_and_lists_names_and_descriptions(tmp_path):
+    from staffd.skills import skill_catalog
+
+    for i in range(60):
+        d = tmp_path / f"skill-{i:02d}"
+        d.mkdir()
+        (d / "SKILL.md").write_text(
+            f"---\nname: skill-{i:02d}\ndescription: Description {i}\n---\nbody\n"
+        )
+    skills = discover_skills([tmp_path])
+    catalog = skill_catalog(skills, max_entries=5, max_chars=1000)
+    lines = catalog.splitlines()
+    assert lines[0].startswith("Available skills")
+    assert len(lines) == 6  # header + 5 entries
+    assert "- skill-00: Description 0" in catalog
+
+    tiny = skill_catalog(skills, max_entries=50, max_chars=60)
+    assert len(tiny) <= 60
+    assert skill_catalog({}) == ""
+
+
+def test_supervisor_prompt_lists_discovered_skills(monkeypatch, tmp_path):
+    from staffd import supervisor
+
+    (tmp_path / "demo").mkdir()
+    (tmp_path / "demo" / "SKILL.md").write_text(SKILL)
+    skills = discover_skills([tmp_path])
+    model = _Scripted(["ops"])
+    monkeypatch.setattr(
+        supervisor,
+        "invoke_with_resilience",
+        lambda role, cfg, messages, **kwargs: model.invoke(messages),
+    )
+
+    supervisor.supervisor_node(
+        {"messages": [HumanMessage("do the demo")]},
+        {"configurable": {"app_config": _make_cfg(), "skills": skills}},
+    )
+    system_prompt = model.seen[0][0].content
+    assert "- demo: A demo skill" in system_prompt

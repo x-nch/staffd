@@ -29,8 +29,8 @@ if ! nc -z 127.0.0.1 8765 2>/dev/null; then
     sleep 0.5
   done
   if [ "$tunnel_up" -ne 1 ]; then
-    echo "staffd: ssh tunnel to node-b:8765 failed to come up" >&2
-    exit 1
+    echo "staffd: WARNING - ssh tunnel to node-b:8765 failed to come up; starting without local inference (free cloud fallbacks still work)" >&2
+    TUNNEL_PID=""
   fi
 fi
 

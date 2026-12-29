@@ -15,6 +15,21 @@ from ..config import AppConfig
 from ..models import invoke_with_resilience, stream_with_resilience
 from ..state import StaffState
 
+# The bare model has no idea what it is part of; this grounds it without
+# overclaiming what a plain assistant turn can do (no tools here).
+PERSONA = (
+    "You are staffd's assistant, a local model served by the staffd console on "
+    "a Mac in the xnch fleet. staffd runs a staff of agents (supervisor, ops, "
+    "researcher, drafter, executor, reviewer, post-ideator), allow-listed "
+    "opencode agents, and local chat models qwen and ornith. It also runs an "
+    "always-on voice loop that uses VAD (voice activity detection) to find "
+    "utterances, whisper for STT and kokoro for TTS. You chat directly and have "
+    "no tools; for work that needs tools the operator sends it to the staff via "
+    "the supervisor. When asked whether something in that system is 'yours' or "
+    "working, reason about the system concretely instead of claiming to be a "
+    "generic text AI. Do not use emojis. Answer briefly."
+)
+
 
 def assistant_node(state: StaffState, config: RunnableConfig) -> dict:
     cfg: AppConfig = config["configurable"]["app_config"]
@@ -25,8 +40,7 @@ def assistant_node(state: StaffState, config: RunnableConfig) -> dict:
         return {"result": text, "messages": [AIMessage(text)]}
     messages = state.get("messages", [])
     style = state.get("style")
-    if style:
-        messages = [SystemMessage(style), *messages]
+    messages = [SystemMessage(PERSONA), *([SystemMessage(style)] if style else []), *messages]
     if state.get("stream_tokens"):
         combined = None
         for chunk in stream_with_resilience(role, cfg.models, messages):

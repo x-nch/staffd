@@ -11,6 +11,7 @@
     "gen:api": "openapi-typescript http://127.0.0.1:4700/openapi.json -o src/api/schema.d.ts"
   },
   "dependencies": {
+    "d3-force": "^3.0.1",
     "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -21,6 +22,7 @@
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
+    "@types/d3-force": "^3.0.10",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",

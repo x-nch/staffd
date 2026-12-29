@@ -16,7 +16,9 @@ import type { components } from "./api/schema";
 const RAW_BASE: string =
   typeof import.meta.env.VITE_API_BASE === "string" && import.meta.env.VITE_API_BASE !== ""
     ? import.meta.env.VITE_API_BASE
-    : "http://127.0.0.1:4700";
+    : ["localhost", "127.0.0.1"].includes(window.location.hostname)
+      ? "http://127.0.0.1:4700"
+      : "/api"; // remote devices (phone on the LAN) go through the vite proxy
 
 /** staffd API base URL, without a trailing slash. */
 export const API_BASE: string = RAW_BASE.replace(/\/+$/, "");
@@ -87,6 +89,7 @@ export interface JobSummary {
   draft_slug: string | null;
   delivered: boolean;
   created_at: string;
+  prompt: string;
 }
 
 /** GET /jobs/{id} - the full Job model plus the result text. */
@@ -100,10 +103,46 @@ export interface JobDetail extends JobSummary {
 
 export interface JobsResponse {
   jobs: JobSummary[];
+  total: number;
+  limit: number;
+  offset: number;
 }
 
 export interface JobResponse {
   job: JobDetail;
+}
+
+/** One tool call recorded on a model turn. */
+export interface TraceToolCall {
+  tool: string;
+  args?: Record<string, unknown>;
+}
+
+/** One ordered model turn from GET /jobs/{id}/trace. */
+export interface TraceTurn {
+  turn: number;
+  role: string | null;
+  model: string | null;
+  provider: string | null;
+  completion: string | null;
+  tool_calls: TraceToolCall[];
+  latency_ms: number | null;
+  created_at: string;
+}
+
+/** One durable job event from GET /jobs/{id}/trace. */
+export interface TraceEvent {
+  seq: number;
+  kind: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
+/** GET /jobs/{id}/trace - the job plus its ordered turns and events. */
+export interface JobTraceResponse {
+  job: JobSummary;
+  turns: TraceTurn[];
+  events: TraceEvent[];
 }
 
 export interface HealthResponse {
@@ -118,6 +157,68 @@ export interface AgentsResponse {
   chat_models: string[];
 }
 
+export type GraphNodeKind = "supervisor" | "staff" | "pod" | "assistant" | "approval";
+export type GraphEdgeKind = "route" | "member";
+export type GraphModelProvider = "llm-stack" | "cloud";
+
+export interface GraphNode {
+  id: string;
+  kind: GraphNodeKind;
+  label: string;
+  mission: string;
+  pod: string | null;
+  model_role: string | null;
+  pipeline: string | null;
+  members: string[];
+}
+
+export interface GraphEdge {
+  source: string;
+  target: string;
+  kind: GraphEdgeKind;
+}
+
+export interface GraphModelRole {
+  model: string;
+  provider: GraphModelProvider;
+  local_only: boolean;
+  cost_tier: number;
+  fallback: string[];
+}
+
+/** GET /graph - staff topology plus the configured model-routing table. */
+export interface GraphResponse {
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  model_roles: Record<string, GraphModelRole>;
+}
+
+/** One failure recorded on a circuit-breaker endpoint (GET /graph/health). */
+export interface CircuitLastFailure {
+  model: string;
+  latency_ms: number;
+  reason: string;
+  at: string;
+}
+
+/** One circuit-breaker tracked endpoint (GET /graph/health). */
+export interface CircuitEndpointHealth {
+  key: string;
+  provider: string;
+  model: string;
+  state: "closed" | "half-open" | "open";
+  failures: number;
+  calls: number;
+  cooldown_remaining_s: number;
+  last_failures: CircuitLastFailure[];
+}
+
+/** GET /graph/health - per-endpoint circuit-breaker state plus per-model cost. */
+export interface GraphHealthResponse {
+  endpoints: CircuitEndpointHealth[];
+  model_cost_usd: Record<string, number>;
+}
+
 export interface CancelResponse {
   cancelled: boolean;
 }
@@ -126,11 +227,26 @@ export interface DeliveredResponse {
   delivered: true;
 }
 
-/** POST /jobs/{id}/resume - the field set varies with the resulting state. */
 export interface ResumeResponse {
   job_id: string;
   status: string;
   result?: string | null;
+}
+
+export interface ApprovalInfoResponse {
+  job_id: string;
+  action: string;
+  draft: string;
+  draft_slug: string | null;
+  content: string;
+}
+
+export interface ApprovalDraftRequest {
+  content: string;
+}
+
+export interface ApprovalDraftResponse {
+  content: string;
 }
 
 export interface RunBackgroundResponse {
@@ -188,6 +304,33 @@ export interface ReloadResponse {
   roles: Record<string, number>;
 }
 
+/** Budget caps in USD; 0 means the cap is disabled. */
+export interface SpendBudget {
+  daily_usd: number;
+  monthly_usd: number;
+  job_usd: number;
+}
+
+/** One row of the recent spend ledger (GET /spend). */
+export interface SpendRecord {
+  ts: string;
+  scope: string;
+  role: string;
+  provider: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  cost_usd: number;
+}
+
+export interface SpendResponse {
+  budget: SpendBudget;
+  today_usd: number;
+  month_usd: number;
+  by_role_today: Record<string, number>;
+  recent: SpendRecord[];
+}
+
 /* --- voice loop --- */
 
 export type VoiceStateName =
@@ -209,9 +352,9 @@ export interface VoiceTimings {
 }
 
 /**
- * GET /voice/state - the loop's published state. When the loop has been
- * silent for more than 60s the server returns {"state":"stopped","stale_s":N}
- * merged over the last published data.
+ * GET /voice/state - the loop's published state plus the current control
+ * values. When the loop has been silent for more than 60s the server returns
+ * {"state":"stopped","stale_s":N} merged over the last published data.
  */
 export interface VoiceStateResponse {
   state: VoiceStateName;
@@ -220,12 +363,20 @@ export interface VoiceStateResponse {
   timings?: VoiceTimings;
   updated_at?: string;
   stale_s?: number;
+  control?: VoiceControl;
 }
 
-/** POST /voice/control */
-export interface VoiceControlResponse {
-  muted: boolean;
+/** The voice loop's control knobs as stored in voice-control.json. */
+export interface VoiceControl {
+  muted?: boolean;
+  /** Voice activity detection; false records fixed 8s windows. */
+  vad?: boolean;
+  /** Wake phrase; "" means always listening. */
+  wake?: string;
 }
+
+/** POST /voice/control - the merged control object. */
+export type VoiceControlResponse = VoiceControl;
 
 export type VoiceControlRequestBody = Schemas["VoiceControlRequest"];
 
@@ -274,6 +425,105 @@ export type RunStreamEvent =
   | { event: "final"; result: string | null; thread_id: string }
   | { event: "error"; detail: string };
 
+/** One server-sent event from POST /chat/stream. */
+export type ChatStreamEvent =
+  | { event: "token"; text: string }
+  | { event: "final"; result: string | null; thread_id: string }
+  | { event: "error"; detail: string };
+
+/** Union of the SSE payloads emitted by /run/stream and /chat/stream. */
+export type StreamEvent = RunStreamEvent | ChatStreamEvent;
+
+/* --- job events (SSE) --- */
+
+/** One durable job event frame from GET /jobs/{id}/events. */
+export interface JobEventFrame {
+  seq: number;
+  job_id: string;
+  kind: string;
+  payload: unknown;
+  created_at: string;
+}
+
+/** Terminal frame emitted once the job reaches a terminal state. */
+export interface JobEventDone {
+  event: "done";
+  seq: number;
+}
+
+/** A frame yielded by the jobEvents stream. */
+export type JobEvent = JobEventFrame | JobEventDone;
+
+/** Payload of a "status" job event, transcribed from JobStore.set_status. */
+export interface JobStatusEventPayload {
+  status: JobStatus;
+  draft_slug: string | null;
+  error: string | null;
+}
+
+/** True when an event payload carries the status/draft/error fields. */
+export function isJobStatusEventPayload(payload: unknown): payload is JobStatusEventPayload {
+  if (typeof payload !== "object" || payload === null) return false;
+  return typeof (payload as Record<string, unknown>)["status"] === "string";
+}
+
+/** ChatRequest without the `ephemeral` flag - /chat/stream always persists. */
+export type ChatStreamInput = Omit<ChatInput, "ephemeral">;
+
+/* --- CRM deals --- */
+
+/** One row of the deals table (GET /crm/deals, GET /crm/deals/{id}). */
+export interface Deal {
+  id: string;
+  title: string;
+  company_id: string | null;
+  contact_id: string | null;
+  stage: string;
+  status: string;
+  value_usd: number;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One row of the activities table returned by GET /crm/deals/{id}. */
+export interface DealActivity {
+  id: number;
+  deal_id: string | null;
+  company_id: string | null;
+  kind: string;
+  summary: string;
+  created_at: string;
+}
+
+/** POST /crm/deals - transcribed from CreateDealRequest in api.py. */
+export interface CreateDealRequest {
+  title: string;
+  company_id?: string | null;
+  contact_id?: string | null;
+  stage?: string;
+  value_usd?: number;
+  notes?: string;
+}
+
+export interface DealsResponse {
+  deals: Deal[];
+}
+
+export interface DealCreatedResponse {
+  deal: Deal;
+}
+
+export interface DealDetailResponse {
+  deal: Deal;
+  activities: DealActivity[];
+}
+
+export interface ListDealsParams {
+  status?: string;
+  stage?: string;
+}
+
 /* ------------------------------------------------------------------ */
 /* Errors                                                              */
 /* ------------------------------------------------------------------ */
@@ -307,6 +557,16 @@ export function describeError(err: unknown): string {
     switch (err.status) {
       case 401:
         return "401 - the API token was rejected";
+      case 400:
+        if (bodyCode(err.body) === "budget_exceeded") {
+          return `400 - budget exceeded${err.detail ? ` (${err.detail})` : ""}`;
+        }
+        return `400 - ${err.detail}`;
+      case 402:
+        if (bodyCode(err.body) === "budget_exceeded") {
+          return `402 - budget exceeded${err.detail ? ` (${err.detail})` : ""}`;
+        }
+        return `402 - ${err.detail}`;
       case 403:
         return "403 - forbidden";
       case 404:
@@ -351,13 +611,21 @@ export function configureApi(options: {
 }
 
 interface RequestOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT";
   body?: unknown;
   signal?: AbortSignal;
   /** Explicit token (used by the connect modal) instead of the stored one. */
   token?: string;
   /** Do not fire the global 401 handler (token probes, public routes). */
   suppressUnauthorized?: boolean;
+}
+
+function bodyCode(body: unknown): string | null {
+  if (typeof body === "object" && body !== null && "code" in body) {
+    const code = (body as { code: unknown }).code;
+    if (typeof code === "string") return code;
+  }
+  return null;
 }
 
 function detailOf(body: unknown, fallback: string): string {
@@ -442,7 +710,7 @@ async function requestBlob(path: string, options: RequestOptions = {}): Promise<
 }
 
 /* ------------------------------------------------------------------ */
-/* SSE parsing for /run/stream                                         */
+/* SSE parsing for /run/stream and /chat/stream                        */
 /* ------------------------------------------------------------------ */
 
 /** Yield the `data:` payload of each server-sent event frame. */
@@ -474,7 +742,7 @@ async function* sseData(stream: ReadableStream<Uint8Array>): AsyncGenerator<stri
   }
 }
 
-function toRunStreamEvent(raw: string): RunStreamEvent | null {
+function toStreamEvent(raw: string): StreamEvent | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw) as unknown;
@@ -497,6 +765,10 @@ function toRunStreamEvent(raw: string): RunStreamEvent | null {
       const tool = record["tool"];
       return typeof tool === "string" ? { event: "tool_called", tool } : null;
     }
+    case "token": {
+      const text = record["text"];
+      return typeof text === "string" ? { event: "token", text } : null;
+    }
     case "final": {
       const result = record["result"];
       const threadId = record["thread_id"];
@@ -510,11 +782,57 @@ function toRunStreamEvent(raw: string): RunStreamEvent | null {
       const detail = record["detail"];
       return {
         event: "error",
-        detail: typeof detail === "string" ? detail : "the run stream failed",
+        detail: typeof detail === "string" ? detail : "the stream failed",
       };
     }
     default:
       return null;
+  }
+}
+
+function toJobEvent(raw: string): JobEvent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const record = parsed as Record<string, unknown>;
+  if (record["event"] === "done") {
+    const seq = record["seq"];
+    return typeof seq === "number" ? { event: "done", seq } : null;
+  }
+  const seq = record["seq"];
+  const jobId = record["job_id"];
+  const kind = record["kind"];
+  const payload = record["payload"];
+  const createdAt = record["created_at"];
+  if (
+    typeof seq !== "number" ||
+    typeof jobId !== "string" ||
+    typeof kind !== "string" ||
+    typeof createdAt !== "string"
+  ) {
+    return null;
+  }
+  return { seq, job_id: jobId, kind, payload, created_at: createdAt };
+}
+
+/** POST a streaming endpoint and yield its parsed SSE events. */
+async function* streamEvents(
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): AsyncGenerator<StreamEvent> {
+  const res = await requestRaw(path, { method: "POST", body, signal });
+  if (!res.ok || res.body === null) {
+    const parsed = await parseBody(res);
+    throw new ApiError(res.status, detailOf(parsed, `${res.status} ${res.statusText}`), parsed);
+  }
+  for await (const frame of sseData(res.body)) {
+    const event = toStreamEvent(frame);
+    if (event !== null) yield event;
   }
 }
 
@@ -525,6 +843,10 @@ function toRunStreamEvent(raw: string): RunStreamEvent | null {
 export interface ListJobsParams {
   status?: JobStatus;
   undelivered?: boolean;
+  agent?: string;
+  origin?: string;
+  limit?: number;
+  offset?: number;
 }
 
 export const api = {
@@ -540,6 +862,12 @@ export const api = {
   agents: (signal?: AbortSignal): Promise<AgentsResponse> =>
     request("/agents", { signal }),
 
+  graph: (signal?: AbortSignal): Promise<GraphResponse> => request("/graph", { signal }),
+
+  /** GET /graph/health - per-endpoint circuit-breaker state plus per-model cost. */
+  graphHealth: (signal?: AbortSignal): Promise<GraphHealthResponse> =>
+    request("/graph/health", { signal }),
+
   /**
    * GET /agents with an explicit candidate token - the connect modal's
    * validation probe. Never fires the global 401 handler.
@@ -547,11 +875,14 @@ export const api = {
   probeToken: (token: string): Promise<AgentsResponse> =>
     request("/agents", { token, suppressUnauthorized: true }),
 
-  /** GET /jobs?status=&undelivered= */
   listJobs: (params: ListJobsParams = {}, signal?: AbortSignal): Promise<JobsResponse> => {
     const query = new URLSearchParams();
     if (params.status !== undefined) query.set("status", params.status);
     if (params.undelivered === true) query.set("undelivered", "true");
+    if (params.agent !== undefined) query.set("agent", params.agent);
+    if (params.origin !== undefined) query.set("origin", params.origin);
+    if (params.limit !== undefined) query.set("limit", String(params.limit));
+    if (params.offset !== undefined) query.set("offset", String(params.offset));
     const qs = query.toString();
     return request(`/jobs${qs === "" ? "" : `?${qs}`}`, { signal });
   },
@@ -559,6 +890,10 @@ export const api = {
   /** GET /jobs/{id} */
   getJob: (id: string, signal?: AbortSignal): Promise<JobResponse> =>
     request(`/jobs/${encodeURIComponent(id)}`, { signal }),
+
+  /** GET /jobs/{id}/trace - the ordered model turns and events for a job. */
+  jobTrace: (id: string, signal?: AbortSignal): Promise<JobTraceResponse> =>
+    request(`/jobs/${encodeURIComponent(id)}/trace`, { signal }),
 
   /** POST /jobs/{id}/cancel */
   cancelJob: (id: string): Promise<CancelResponse> =>
@@ -573,6 +908,22 @@ export const api = {
     request(`/jobs/${encodeURIComponent(id)}/resume`, {
       method: "POST",
       body: { decision } satisfies JobResumeRequestBody,
+    }),
+
+  /** GET /jobs/{id}/approval */
+  getApproval: (id: string, signal?: AbortSignal): Promise<ApprovalInfoResponse> =>
+    request(`/jobs/${encodeURIComponent(id)}/approval`, { signal }),
+
+  /** PUT /jobs/{id}/approval/draft */
+  updateApprovalDraft: (
+    id: string,
+    body: ApprovalDraftRequest,
+    signal?: AbortSignal,
+  ): Promise<ApprovalDraftResponse> =>
+    request(`/jobs/${encodeURIComponent(id)}/approval/draft`, {
+      method: "PUT",
+      body,
+      signal,
     }),
 
   /** POST /run - 202 background job or 200 sync result */
@@ -594,6 +945,26 @@ export const api = {
   /** GET /mcp */
   mcp: (signal?: AbortSignal): Promise<McpResponse> => request("/mcp", { signal }),
 
+  /** GET /spend - budget caps, totals, and the recent spend ledger */
+  spend: (signal?: AbortSignal): Promise<SpendResponse> => request("/spend", { signal }),
+
+  /** GET /crm/deals?status=&stage= */
+  listDeals: (params: ListDealsParams = {}, signal?: AbortSignal): Promise<DealsResponse> => {
+    const query = new URLSearchParams();
+    if (params.status !== undefined && params.status !== "") query.set("status", params.status);
+    if (params.stage !== undefined && params.stage !== "") query.set("stage", params.stage);
+    const qs = query.toString();
+    return request(`/crm/deals${qs === "" ? "" : `?${qs}`}`, { signal });
+  },
+
+  /** POST /crm/deals - 201 with the created deal */
+  createDeal: (body: CreateDealRequest): Promise<DealCreatedResponse> =>
+    request("/crm/deals", { method: "POST", body }),
+
+  /** GET /crm/deals/{id} - deal plus its activities, or 404 */
+  getDeal: (id: string, signal?: AbortSignal): Promise<DealDetailResponse> =>
+    request(`/crm/deals/${encodeURIComponent(id)}`, { signal }),
+
   /** GET /metrics - Prometheus exposition text */
   metrics: (signal?: AbortSignal): Promise<string> => requestText("/metrics", { signal }),
 
@@ -605,12 +976,9 @@ export const api = {
   voiceState: (signal?: AbortSignal): Promise<VoiceStateResponse> =>
     request("/voice/state", { signal }),
 
-  /** POST /voice/control - writes the mute toggle the voice loop polls */
-  setVoiceMuted: (muted: boolean): Promise<VoiceControlResponse> =>
-    request("/voice/control", {
-      method: "POST",
-      body: { muted } satisfies VoiceControlRequestBody,
-    }),
+  /** POST /voice/control - partial merge of the control knobs the loop polls */
+  setVoiceControl: (control: VoiceControlRequestBody): Promise<VoiceControlResponse> =>
+    request("/voice/control", { method: "POST", body: control }),
 
   /** POST /audio/transcribe - multipart upload of an audio blob (whisper STT) */
   transcribeAudio: (blob: Blob): Promise<TranscriptionResponse> => {
@@ -643,13 +1011,48 @@ export async function* runStream(
   body: RunInput,
   signal?: AbortSignal,
 ): AsyncGenerator<RunStreamEvent> {
-  const res = await requestRaw("/run/stream", { method: "POST", body, signal });
+  for await (const event of streamEvents("/run/stream", body, signal)) {
+    if (event.event !== "token") yield event;
+  }
+}
+
+/**
+ * POST /chat/stream - yields the parsed SSE events for a local chat model.
+ * Aborts with the given signal; the server persists the turn as a delivered job.
+ */
+export async function* chatStream(
+  body: ChatStreamInput,
+  signal?: AbortSignal,
+): AsyncGenerator<ChatStreamEvent> {
+  for await (const event of streamEvents("/chat/stream", body, signal)) {
+    if (event.event === "token" || event.event === "final" || event.event === "error") {
+      yield event;
+    }
+  }
+}
+
+/**
+ * GET /jobs/{id}/events - yields durable job status events, ending with a
+ * `done` frame once the job reaches a terminal state. `after_seq` resumes the
+ * tail from the last seen sequence number. Aborts with the given signal.
+ */
+export async function* jobEvents(
+  jobId: string,
+  options: { after_seq?: number; signal?: AbortSignal } = {},
+): AsyncGenerator<JobEvent> {
+  const query = new URLSearchParams();
+  if (options.after_seq !== undefined) query.set("after_seq", String(options.after_seq));
+  const qs = query.toString();
+  const res = await requestRaw(
+    `/jobs/${encodeURIComponent(jobId)}/events${qs === "" ? "" : `?${qs}`}`,
+    { signal: options.signal },
+  );
   if (!res.ok || res.body === null) {
     const parsed = await parseBody(res);
     throw new ApiError(res.status, detailOf(parsed, `${res.status} ${res.statusText}`), parsed);
   }
   for await (const frame of sseData(res.body)) {
-    const event = toRunStreamEvent(frame);
+    const event = toJobEvent(frame);
     if (event !== null) yield event;
   }
 }

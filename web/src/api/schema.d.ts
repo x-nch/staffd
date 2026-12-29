@@ -143,6 +143,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/spend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Spend Summary */
+        get: operations["spend_summary_spend_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents": {
         parameters: {
             query?: never;
@@ -164,6 +181,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Graph Topology
+         * @description The staff graph topology: nodes, edges and model-routing chains.
+         *
+         *     Read-only config view - never touches models or circuit-breaker state.
+         */
+        get: operations["graph_topology_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/crm/deals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Crm Deals */
+        get: operations["list_crm_deals_crm_deals_get"];
+        put?: never;
+        /** Create Crm Deal */
+        post: operations["create_crm_deal_crm_deals_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/crm/deals/{deal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Crm Deal */
+        get: operations["get_crm_deal_crm_deals__deal_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/voice/state": {
         parameters: {
             query?: never;
@@ -173,7 +247,7 @@ export interface paths {
         };
         /**
          * Voice State
-         * @description The voice loop's published state; stopped when absent or stale.
+         * @description The voice loop's published state plus the current control values.
          */
         get: operations["voice_state_voice_state_get"];
         put?: never;
@@ -195,7 +269,7 @@ export interface paths {
         put?: never;
         /**
          * Voice Control
-         * @description Write the mute toggle the voice loop polls (it owns the mic, not us).
+         * @description Merge a control change for the voice loop (it polls this file).
          */
         post: operations["voice_control_voice_control_post"];
         delete?: never;
@@ -240,6 +314,29 @@ export interface paths {
         put?: never;
         /** Run */
         post: operations["run_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/events/{source}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Events
+         * @description Accept one external event, deduped on ``(source, event_id)``.
+         *
+         *     The first submission creates and queues a job; repeats of the same
+         *     event return the stored job without enqueuing a second one.
+         */
+        post: operations["events_events__source__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -412,6 +509,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/jobs/{job_id}/trace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Job Trace
+         * @description The dispatch trace for one job: ordered model turns plus status events.
+         *
+         *     Background jobs record every model turn (role, model, tool calls,
+         *     latency) against their job id, so this reconstructs the exact
+         *     supervisor -> staff -> supervisor traversal. Sync `/run` and `/chat`
+         *     turns are recorded under an `api-<thread_id>` key, not a job id, so
+         *     those jobs have no turns here.
+         */
+        get: operations["get_job_trace_jobs__job_id__trace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{job_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Job Events
+         * @description Stream durable job status events by seq, ending with a ``done`` frame.
+         */
+        get: operations["job_events_jobs__job_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/jobs/{job_id}/cancel": {
         parameters: {
             query?: never;
@@ -440,6 +583,40 @@ export interface paths {
         put?: never;
         /** Mark Delivered */
         post: operations["mark_delivered_jobs__job_id__delivered_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{job_id}/approval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job Approval */
+        get: operations["get_job_approval_jobs__job_id__approval_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/jobs/{job_id}/approval/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Put Job Approval Draft */
+        put: operations["put_job_approval_draft_jobs__job_id__approval_draft_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -484,6 +661,104 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdminReloadResponse */
+        AdminReloadResponse: {
+            /** Toolsets */
+            toolsets: string[];
+            /** Tools */
+            tools: string[];
+            /** Roles */
+            roles: {
+                [key: string]: number;
+            };
+        };
+        /** AgentCardCapabilities */
+        AgentCardCapabilities: {
+            /** Streaming */
+            streaming: boolean;
+            /** Pushnotifications */
+            pushNotifications: boolean;
+        };
+        /** AgentCardInterface */
+        AgentCardInterface: {
+            /** Url */
+            url: string;
+            /** Protocolbinding */
+            protocolBinding: string;
+            /** Protocolversion */
+            protocolVersion: string;
+        };
+        /** AgentCardResponse */
+        AgentCardResponse: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Version */
+            version: string;
+            /** Supportedinterfaces */
+            supportedInterfaces: components["schemas"]["AgentCardInterface"][];
+            capabilities: components["schemas"]["AgentCardCapabilities"];
+            /** Defaultinputmodes */
+            defaultInputModes: string[];
+            /** Defaultoutputmodes */
+            defaultOutputModes: string[];
+            /** Skills */
+            skills: components["schemas"]["AgentCardSkill"][];
+            /** Securityschemes */
+            securitySchemes: {
+                [key: string]: unknown;
+            };
+            /** Securityrequirements */
+            securityRequirements: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentCardSkill */
+        AgentCardSkill: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /** Tags */
+            tags?: string[] | null;
+        };
+        /** AgentsResponse */
+        AgentsResponse: {
+            /** Staff */
+            staff: string[];
+            /** Pods */
+            pods: string[];
+            /** Opencode */
+            opencode: string[];
+            /** Chat Models */
+            chat_models: string[];
+        };
+        /** ApprovalDraftRequest */
+        ApprovalDraftRequest: {
+            /** Content */
+            content: string;
+        };
+        /** ApprovalDraftResponse */
+        ApprovalDraftResponse: {
+            /** Content */
+            content: string;
+        };
+        /** ApprovalInfoResponse */
+        ApprovalInfoResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Action */
+            action: string;
+            /** Draft */
+            draft: string;
+            /** Draft Slug */
+            draft_slug?: string | null;
+            /** Content */
+            content: string;
+        };
         /** Body_audio_transcribe_audio_transcribe_post */
         Body_audio_transcribe_audio_transcribe_post: {
             /**
@@ -491,6 +766,32 @@ export interface components {
              * Format: binary
              */
             file: string;
+        };
+        /** CancelJobResponse */
+        CancelJobResponse: {
+            /** Cancelled */
+            cancelled: boolean;
+        };
+        /** ChatEphemeralResponse */
+        ChatEphemeralResponse: {
+            /** Thread Id */
+            thread_id: string;
+            /** Result */
+            result?: string | null;
+            /**
+             * Ephemeral
+             * @constant
+             */
+            ephemeral: true;
+        };
+        /** ChatOpencodeResponse */
+        ChatOpencodeResponse: {
+            /** Thread Id */
+            thread_id: string;
+            /** Backend */
+            backend: string;
+            /** Reply */
+            reply: string;
         };
         /** ChatRequest */
         ChatRequest: {
@@ -510,16 +811,267 @@ export interface components {
             mode: string;
             /** Style */
             style?: string | null;
+            /**
+             * Ephemeral
+             * @default false
+             */
+            ephemeral: boolean;
+        };
+        /** CreateDealRequest */
+        CreateDealRequest: {
+            /** Title */
+            title: string;
+            /** Company Id */
+            company_id?: string | null;
+            /** Contact Id */
+            contact_id?: string | null;
+            /**
+             * Stage
+             * @default new
+             */
+            stage: string;
+            /**
+             * Value Usd
+             * @default 0
+             */
+            value_usd: number;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+        };
+        /** CrmActivityResponse */
+        CrmActivityResponse: {
+            /** Id */
+            id: number;
+            /** Deal Id */
+            deal_id?: string | null;
+            /** Company Id */
+            company_id?: string | null;
+            /** Kind */
+            kind: string;
+            /** Summary */
+            summary: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** CrmDealCreatedResponse */
+        CrmDealCreatedResponse: {
+            deal: components["schemas"]["CrmDealResponse"];
+        };
+        /** CrmDealDetailResponse */
+        CrmDealDetailResponse: {
+            deal: components["schemas"]["CrmDealResponse"];
+            /** Activities */
+            activities: components["schemas"]["CrmActivityResponse"][];
+        };
+        /** CrmDealResponse */
+        CrmDealResponse: {
+            /** Id */
+            id: string;
+            /** Title */
+            title: string;
+            /** Company Id */
+            company_id?: string | null;
+            /** Contact Id */
+            contact_id?: string | null;
+            /** Stage */
+            stage: string;
+            /** Status */
+            status: string;
+            /** Value Usd */
+            value_usd: number;
+            /** Notes */
+            notes: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** CrmDealsResponse */
+        CrmDealsResponse: {
+            /** Deals */
+            deals: components["schemas"]["CrmDealResponse"][];
+        };
+        /** DeliveredResponse */
+        DeliveredResponse: {
+            /** Delivered */
+            delivered: boolean;
+        };
+        /**
+         * DynamicResponse
+         * @description Open dict for routes whose body is config- or peer-defined.
+         */
+        DynamicResponse: {
+            [key: string]: unknown;
+        };
+        /** EventAcceptedResponse */
+        EventAcceptedResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Event Id */
+            event_id: string;
+            /** Status */
+            status: string;
+            /** Duplicate */
+            duplicate: boolean;
+        };
+        /** EventRequest */
+        EventRequest: {
+            /** Event Id */
+            event_id?: string | null;
+            /** Thread Id */
+            thread_id?: string | null;
+            /** Message */
+            message: string;
+            /**
+             * Agent
+             * @default supervisor
+             */
+            agent: string;
+            /**
+             * Origin
+             * @default
+             */
+            origin: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HealthResponse */
+        HealthResponse: {
+            /** Status */
+            status: string;
+            /** Staff */
+            staff: string[];
+        };
+        /** JobDetailResponse */
+        JobDetailResponse: {
+            job: components["schemas"]["JobWithResult"];
+        };
+        /** JobListResponse */
+        JobListResponse: {
+            /** Jobs */
+            jobs: components["schemas"]["JobSummary"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** JobResumeDoneResponse */
+        JobResumeDoneResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Status */
+            status: string;
+            /** Result */
+            result: string | null;
+        };
         /** JobResumeRequest */
         JobResumeRequest: {
             /** Decision */
             decision: string;
+        };
+        /** JobResumeStatusResponse */
+        JobResumeStatusResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Status */
+            status: string;
+        };
+        /**
+         * JobStatus
+         * @enum {string}
+         */
+        JobStatus: "queued" | "running" | "awaiting_approval" | "done" | "failed" | "cancelled";
+        /** JobSummary */
+        JobSummary: {
+            /** Id */
+            id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Agent */
+            agent: string;
+            /** Origin */
+            origin: string;
+            status: components["schemas"]["JobStatus"];
+            /** Draft Slug */
+            draft_slug?: string | null;
+            /** Delivered */
+            delivered: boolean;
+            /** Created At */
+            created_at: string;
+            /** Prompt */
+            prompt: string;
+        };
+        /** JobTraceResponse */
+        JobTraceResponse: {
+            job: components["schemas"]["JobSummary"];
+            /** Turns */
+            turns: components["schemas"]["TraceTurn"][];
+            /** Events */
+            events: components["schemas"]["TraceEvent"][];
+        };
+        /** JobWithResult */
+        JobWithResult: {
+            /** Id */
+            id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Agent */
+            agent: string;
+            /** Prompt */
+            prompt: string;
+            /**
+             * Origin
+             * @default
+             */
+            origin: string;
+            status: components["schemas"]["JobStatus"];
+            /** Result Path */
+            result_path?: string | null;
+            /** Draft Slug */
+            draft_slug?: string | null;
+            /**
+             * Delivered
+             * @default false
+             */
+            delivered: boolean;
+            /** Error */
+            error?: string | null;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Result */
+            result?: string | null;
+        };
+        /** McpResponse */
+        McpResponse: {
+            /** Servers */
+            servers: string[];
+            /** Tools */
+            tools: string[];
+        };
+        /** ModelRoleInfo */
+        ModelRoleInfo: {
+            /** Model */
+            model: string;
+            /** Provider */
+            provider: string;
+            /** Local Only */
+            local_only: boolean;
+            /** Cost Tier */
+            cost_tier: number;
+            /** Fallback */
+            fallback?: string[];
         };
         /** ResumeRequest */
         ResumeRequest: {
@@ -527,6 +1079,15 @@ export interface components {
             thread_id: string;
             /** Decision */
             decision: string;
+        };
+        /** RunAcceptedResponse */
+        RunAcceptedResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Status */
+            status: string;
         };
         /** RunRequest */
         RunRequest: {
@@ -557,6 +1118,75 @@ export interface components {
              */
             stream_tokens: boolean;
         };
+        /** RunSyncResponse */
+        RunSyncResponse: {
+            /** Thread Id */
+            thread_id: string;
+            /** Result */
+            result?: string | null;
+            /** Interrupt */
+            interrupt?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** ScheduleEntryResponse */
+        ScheduleEntryResponse: {
+            /** Name */
+            name: string;
+            /** Cron */
+            cron: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Last Run */
+            last_run?: string | null;
+        };
+        /** ScheduleResponse */
+        ScheduleResponse: {
+            /** Entries */
+            entries: components["schemas"]["ScheduleEntryResponse"][];
+        };
+        /** SpendBudgetResponse */
+        SpendBudgetResponse: {
+            /** Daily Usd */
+            daily_usd: number;
+            /** Monthly Usd */
+            monthly_usd: number;
+            /** Job Usd */
+            job_usd: number;
+        };
+        /** SpendRecordResponse */
+        SpendRecordResponse: {
+            /** Ts */
+            ts: string;
+            /** Scope */
+            scope: string;
+            /** Role */
+            role: string;
+            /** Provider */
+            provider: string;
+            /** Model */
+            model: string;
+            /** Input Tokens */
+            input_tokens: number;
+            /** Output Tokens */
+            output_tokens: number;
+            /** Cost Usd */
+            cost_usd: number;
+        };
+        /** SpendSummaryResponse */
+        SpendSummaryResponse: {
+            budget: components["schemas"]["SpendBudgetResponse"];
+            /** Today Usd */
+            today_usd: number;
+            /** Month Usd */
+            month_usd: number;
+            /** By Role Today */
+            by_role_today: {
+                [key: string]: number;
+            };
+            /** Recent */
+            recent: components["schemas"]["SpendRecordResponse"][];
+        };
         /** SynthesizeRequest */
         SynthesizeRequest: {
             /** Text */
@@ -568,6 +1198,100 @@ export interface components {
              * @default 1
              */
             speed: number;
+        };
+        /** ThreadMessageResponse */
+        ThreadMessageResponse: {
+            /** Role */
+            role: string;
+            /** Content */
+            content: string;
+        };
+        /** ThreadMessagesResponse */
+        ThreadMessagesResponse: {
+            /** Thread Id */
+            thread_id: string;
+            /** Messages */
+            messages: components["schemas"]["ThreadMessageResponse"][];
+        };
+        /** TopologyEdge */
+        TopologyEdge: {
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Kind */
+            kind: string;
+        };
+        /** TopologyNode */
+        TopologyNode: {
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Label */
+            label: string;
+            /** Mission */
+            mission?: string | null;
+            /** Pod */
+            pod?: string | null;
+            /** Model Role */
+            model_role?: string | null;
+            /** Pipeline */
+            pipeline?: string | null;
+            /** Members */
+            members?: string[];
+        };
+        /** TopologyResponse */
+        TopologyResponse: {
+            /** Nodes */
+            nodes: components["schemas"]["TopologyNode"][];
+            /** Edges */
+            edges: components["schemas"]["TopologyEdge"][];
+            /** Model Roles */
+            model_roles: {
+                [key: string]: components["schemas"]["ModelRoleInfo"];
+            };
+        };
+        /** TraceEvent */
+        TraceEvent: {
+            /** Seq */
+            seq: number;
+            /** Kind */
+            kind: string;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Created At */
+            created_at: string;
+        };
+        /** TraceTurn */
+        TraceTurn: {
+            /** Turn */
+            turn: number;
+            /** Role */
+            role?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Completion */
+            completion?: string | null;
+            /** Tool Calls */
+            tool_calls?: {
+                [key: string]: unknown;
+            }[];
+            /** Latency Ms */
+            latency_ms?: number | null;
+            /** Created At */
+            created_at: string;
+        };
+        /** TranscribeResponse */
+        TranscribeResponse: {
+            /** Text */
+            text: string;
+            /** Model */
+            model?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -585,7 +1309,11 @@ export interface components {
         /** VoiceControlRequest */
         VoiceControlRequest: {
             /** Muted */
-            muted: boolean;
+            muted?: boolean | null;
+            /** Vad */
+            vad?: boolean | null;
+            /** Wake */
+            wake?: string | null;
         };
     };
     responses: never;
@@ -611,7 +1339,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["HealthResponse"];
                 };
             };
         };
@@ -631,9 +1359,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AgentCardResponse"];
                 };
             };
         };
@@ -661,9 +1387,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DynamicResponse"];
                 };
             };
             /** @description Validation Error */
@@ -694,13 +1418,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Server-sent event stream */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */
@@ -731,7 +1455,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/plain": string;
                 };
             };
             /** @description Validation Error */
@@ -762,9 +1486,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["ScheduleResponse"];
                 };
             };
             /** @description Validation Error */
@@ -795,9 +1517,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["McpResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    spend_summary_spend_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpendSummaryResponse"];
                 };
             };
             /** @description Validation Error */
@@ -828,9 +1579,140 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AgentsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    graph_topology_graph_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopologyResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_crm_deals_crm_deals_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                stage?: string | null;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrmDealsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_crm_deal_crm_deals_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateDealRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrmDealCreatedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_crm_deal_crm_deals__deal_id__get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                deal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrmDealDetailResponse"];
                 };
             };
             /** @description Validation Error */
@@ -861,9 +1743,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DynamicResponse"];
                 };
             };
             /** @description Validation Error */
@@ -898,9 +1778,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["DynamicResponse"];
                 };
             };
             /** @description Validation Error */
@@ -931,9 +1809,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["AdminReloadResponse"];
                 };
             };
             /** @description Validation Error */
@@ -962,13 +1838,59 @@ export interface operations {
             };
         };
         responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunSyncResponse"];
+                };
+            };
             /** @description Successful Response */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["RunAcceptedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    events_events__source__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                source: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventAcceptedResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1003,7 +1925,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ChatOpencodeResponse"] | components["schemas"]["RunAcceptedResponse"] | components["schemas"]["ChatEphemeralResponse"] | components["schemas"]["RunSyncResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1032,13 +1954,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Server-sent event stream */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */
@@ -1071,7 +1993,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ThreadMessagesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1106,7 +2028,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["TranscribeResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1135,13 +2057,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Synthesized WAV audio */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "audio/wav": string;
                 };
             };
             /** @description Validation Error */
@@ -1170,13 +2092,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Successful Response */
+            /** @description Server-sent event stream */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */
@@ -1195,6 +2117,10 @@ export interface operations {
             query?: {
                 status?: string | null;
                 undelivered?: boolean;
+                origin?: string | null;
+                agent?: string | null;
+                limit?: number;
+                offset?: number;
             };
             header?: {
                 authorization?: string | null;
@@ -1210,7 +2136,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1243,7 +2169,76 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobDetailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_trace_jobs__job_id__trace_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobTraceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_events_jobs__job_id__events_get: {
+        parameters: {
+            query?: {
+                after_seq?: number;
+                limit?: number;
+            };
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server-sent event stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
                 };
             };
             /** @description Validation Error */
@@ -1276,7 +2271,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["CancelJobResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1309,7 +2304,77 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["DeliveredResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_job_approval_jobs__job_id__approval_get: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalInfoResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_job_approval_draft_jobs__job_id__approval_draft_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                authorization?: string | null;
+            };
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ApprovalDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalDraftResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1346,7 +2411,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobResumeStatusResponse"] | components["schemas"]["JobResumeDoneResponse"];
                 };
             };
             /** @description Validation Error */
@@ -1381,7 +2446,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["RunSyncResponse"];
                 };
             };
             /** @description Validation Error */

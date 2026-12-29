@@ -132,16 +132,18 @@ export function useVoiceRecorder(onTranscript: (text: string) => void): VoiceRec
     else void start();
   }, [recording, start, stop]);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // StrictMode runs mount -> cleanup -> mount in dev; the cleanup marks the
+    // hook disposed, so every (re)mount must clear it or recording never starts.
+    disposedRef.current = false;
+    return () => {
       disposedRef.current = true;
       stopTimer();
       releaseStream();
       const recorder = recorderRef.current;
       if (recorder !== null && recorder.state !== "inactive") recorder.stop();
-    },
-    [releaseStream, stopTimer],
-  );
+    };
+  }, [releaseStream, stopTimer]);
 
   return { supported: recorderSupported(), recording, elapsed, transcribing, error, toggle };
 }

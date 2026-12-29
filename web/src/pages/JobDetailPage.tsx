@@ -1,7 +1,17 @@
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ArrowLeft, TriangleAlert } from "lucide-react";
-import { api, describeError, isApiError, type JobDetail, type JobStatus } from "../api";
+import {
+  api,
+  describeError,
+  isAbortError,
+  isApiError,
+  isJobStatusEventPayload,
+  jobEvents,
+  type ApprovalInfoResponse,
+  type JobDetail,
+  type JobStatus,
+} from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { Button } from "../components/Button";
 import { PageHeader } from "../components/PageHeader";
@@ -13,6 +23,8 @@ import { absoluteTime } from "../lib/format";
 type ActionKind = "cancel" | "delivered" | "resume";
 
 const TERMINAL: ReadonlySet<JobStatus> = new Set<JobStatus>(["done", "failed", "cancelled"]);
+
+const FALLBACK_POLL_MS = 3000;
 
 async function resumeWith(id: string, decision: string): Promise<string> {
   const res = await api.resumeJob(id, decision);
@@ -26,14 +38,99 @@ export function JobDetailPage() {
   const { token, openModal } = useAuth();
   const connected = token !== null;
 
-  const job = useResource((signal) => api.getJob(id, signal), [id, connected], {
-    enabled: connected && id !== "",
-  });
-
-  const [decision, setDecision] = useState("yes");
   const [busy, setBusy] = useState<ActionKind | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [approval, setApproval] = useState<ApprovalInfoResponse | null>(null);
+  const [draftContent, setDraftContent] = useState("");
+  const [saveBusy, setSaveBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [live, setLive] = useState<{
+    status?: JobStatus;
+    draft_slug?: string | null;
+    error?: string | null;
+  }>({});
+  const [sseFailed, setSseFailed] = useState(false);
+  const lastSeq = useRef<number | null>(null);
+
+  const job = useResource((signal) => api.getJob(id, signal), [id, connected], {
+    enabled: connected && id !== "",
+    pollMs: sseFailed ? FALLBACK_POLL_MS : undefined,
+  });
+
+  useEffect(() => {
+    if (!connected || id === "") return;
+    setSseFailed(false);
+    lastSeq.current = null;
+    const controller = new AbortController();
+    let disposed = false;
+
+    const run = async (after_seq?: number): Promise<void> => {
+      try {
+        for await (const event of jobEvents(id, { after_seq, signal: controller.signal })) {
+          if (disposed) return;
+          if ("event" in event) {
+            job.reload();
+            return;
+          }
+          if (isJobStatusEventPayload(event.payload)) {
+            const payload = event.payload;
+            setLive((prev) => ({
+              ...prev,
+              status: payload.status,
+              draft_slug: payload.draft_slug,
+              error: payload.error,
+            }));
+            lastSeq.current = event.seq;
+          }
+        }
+        if (!disposed && lastSeq.current !== null) {
+          const seq = lastSeq.current;
+          setTimeout(() => void run(seq), 1000);
+        } else if (!disposed) {
+          setSseFailed(true);
+        }
+      } catch (err) {
+        if (disposed || isAbortError(err)) return;
+        setSseFailed(true);
+      }
+    };
+
+    void run();
+
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [id, connected]);
+
+  useEffect(() => {
+    const shouldFetch = connected && id !== "" && job.data?.job?.status === "awaiting_approval";
+    if (!shouldFetch) {
+      setApproval(null);
+      setDraftContent("");
+      setApprovalError(null);
+      return;
+    }
+    let cancelled = false;
+    api.getApproval(id)
+      .then((info) => {
+        if (!cancelled) {
+          setApproval(info);
+          setDraftContent(info.content);
+          setApprovalError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setApproval(null);
+          setApprovalError(describeError(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id, connected, job.data?.job?.status]);
 
   const act = async (kind: ActionKind, action: () => Promise<string>): Promise<void> => {
     setBusy(kind);
@@ -48,6 +145,17 @@ export function JobDetailPage() {
       setBusy(null);
     }
   };
+
+  const baseJob = job.data?.job ?? null;
+  const displayJob = useMemo(() => {
+    if (baseJob === null) return null;
+    return {
+      ...baseJob,
+      ...(live.status !== undefined ? { status: live.status } : {}),
+      ...(live.draft_slug !== undefined ? { draft_slug: live.draft_slug } : {}),
+      ...(live.error !== undefined ? { error: live.error } : {}),
+    };
+  }, [baseJob, live]);
 
   return (
     <>
@@ -82,12 +190,15 @@ export function JobDetailPage() {
           )
         ) : (
           <JobDetailView
-            job={job.data.job}
-            decision={decision}
-            onDecisionChange={setDecision}
+            job={displayJob as JobDetail}
             busy={busy}
             notice={notice}
             actionError={actionError}
+            approval={approval}
+            draftContent={draftContent}
+            onDraftChange={setDraftContent}
+            saveBusy={saveBusy}
+            approvalError={approvalError}
             onCancel={() =>
               void act("cancel", async () => {
                 const res = await api.cancelJob(id);
@@ -102,10 +213,23 @@ export function JobDetailPage() {
                 return "Marked as delivered.";
               })
             }
-            onApprove={() =>
-              void act("resume", () => resumeWith(id, decision.trim() === "" ? "yes" : decision.trim()))
-            }
+            onApprove={() => void act("resume", () => resumeWith(id, "yes"))}
             onReject={() => void act("resume", () => resumeWith(id, "no"))}
+            onSaveDraft={async () => {
+              if (approval === null) return;
+              setSaveBusy(true);
+              setApprovalError(null);
+              try {
+                await api.updateApprovalDraft(id, { content: draftContent });
+                setNotice("Draft saved.");
+              } catch (err) {
+                setApprovalError(
+                  isApiError(err) && err.status === 409 ? err.detail : describeError(err),
+                );
+              } finally {
+                setSaveBusy(false);
+              }
+            }}
           />
         )}
       </div>
@@ -115,28 +239,36 @@ export function JobDetailPage() {
 
 interface JobDetailViewProps {
   job: JobDetail;
-  decision: string;
-  onDecisionChange: (value: string) => void;
   busy: ActionKind | null;
   notice: string | null;
   actionError: string | null;
+  approval: ApprovalInfoResponse | null;
+  draftContent: string;
+  onDraftChange: (value: string) => void;
+  saveBusy: boolean;
+  approvalError: string | null;
   onCancel: () => void;
   onDeliver: () => void;
   onApprove: () => void;
   onReject: () => void;
+  onSaveDraft: () => void;
 }
 
 function JobDetailView({
   job,
-  decision,
-  onDecisionChange,
   busy,
   notice,
   actionError,
+  approval,
+  draftContent,
+  onDraftChange,
+  saveBusy,
+  approvalError,
   onCancel,
   onDeliver,
   onApprove,
   onReject,
+  onSaveDraft,
 }: JobDetailViewProps) {
   const terminal = TERMINAL.has(job.status);
   return (
@@ -150,12 +282,16 @@ function JobDetailView({
         </div>
 
         {job.status === "awaiting_approval" && (
-          <ApprovalBanner
-            decision={decision}
-            onDecisionChange={onDecisionChange}
+          <ApprovalCard
+            approval={approval}
+            draftContent={draftContent}
+            onDraftChange={onDraftChange}
+            saveBusy={saveBusy}
+            approvalError={approvalError}
             busy={busy}
             onApprove={onApprove}
             onReject={onReject}
+            onSaveDraft={onSaveDraft}
           />
         )}
 
@@ -233,46 +369,74 @@ function JobDetailView({
   );
 }
 
-function ApprovalBanner({
-  decision,
-  onDecisionChange,
+function ApprovalCard({
+  approval,
+  draftContent,
+  onDraftChange,
+  saveBusy,
+  approvalError,
   busy,
   onApprove,
   onReject,
+  onSaveDraft,
 }: {
-  decision: string;
-  onDecisionChange: (value: string) => void;
+  approval: ApprovalInfoResponse | null;
+  draftContent: string;
+  onDraftChange: (value: string) => void;
+  saveBusy: boolean;
+  approvalError: string | null;
   busy: ActionKind | null;
   onApprove: () => void;
   onReject: () => void;
+  onSaveDraft: () => void;
 }) {
+  if (approval === null) {
+    return (
+      <section className="approval-card" aria-label="Approval review">
+        <p className="muted">Loading approval details…</p>
+      </section>
+    );
+  }
+  const disabled = busy !== null || saveBusy;
   return (
-    <section className="approval-banner" aria-label="Approval required">
-      <div className="approval-banner__head">
+    <section className="approval-card" aria-label="Approval review">
+      <div className="approval-card__head">
         <TriangleAlert size={14} aria-hidden="true" />
         Approval required
       </div>
-      <p className="approval-banner__text">
-        This job is parked on a human-in-the-loop interrupt. Approving resumes it with your
-        decision; rejecting resumes it with <span className="mono">no</span>.
+      <p className="approval-card__action">
+        <strong>Action:</strong> <span className="mono">{approval.action}</span>
       </p>
-      <div className="approval-banner__controls">
-        <label className="field field--inline">
-          <span className="field__label">Decision</span>
-          <input
-            className="input input--mono decision-input"
-            aria-label="Decision to resume with"
-            value={decision}
-            onChange={(event) => onDecisionChange(event.target.value)}
-          />
-        </label>
-        <Button variant="primary" onClick={onApprove} disabled={busy !== null}>
-          {busy === "resume" ? "Resuming…" : "Approve & resume"}
+      <p className="approval-card__draft">
+        <strong>Draft:</strong> <span className="mono" title={approval.draft}>
+          {approval.draft}
+        </span>
+      </p>
+      {approvalError !== null && (
+        <p className="action-feedback action-feedback--error" role="alert">
+          {approvalError}
+        </p>
+      )}
+      <Panel title="Draft content">
+        <textarea
+          className="input input--block"
+          value={draftContent}
+          onChange={(event) => onDraftChange(event.target.value)}
+          aria-label="Draft content"
+        />
+      </Panel>
+      <div className="approval-card__controls">
+        <Button variant="secondary" onClick={onSaveDraft} disabled={disabled}>
+          {saveBusy ? "Saving…" : "Save draft"}
         </Button>
-        <Button variant="danger" onClick={onReject} disabled={busy !== null}>
+        <Button variant="primary" onClick={onApprove} disabled={disabled}>
+          {busy === "resume" ? "Resuming…" : "Approve"}
+        </Button>
+        <Button variant="danger" onClick={onReject} disabled={disabled}>
           Reject
         </Button>
       </div>
+      <p className="approval-card__hint">Draft path is a server location — shown for reference only.</p>
     </section>
   );
 }

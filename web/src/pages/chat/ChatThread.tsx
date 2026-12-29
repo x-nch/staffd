@@ -1,42 +1,15 @@
-import { Square, Volume2 } from "lucide-react";
 import type { JobDetail, MessageRole, ThreadMessagesResponse } from "../../api";
+import { SpeakButton } from "../../components/SpeakButton";
 import { ErrorPanel } from "../../components/StateViews";
 import type { ResourceState } from "../../lib/hooks";
 import { visibleEntries } from "./conversation";
 import { JobCard } from "./JobCard";
-import type { LocalEntry, LocalReply } from "./chatTypes";
+import type { LocalEntry, LocalReply, LocalStreamingReply } from "./chatTypes";
 
 export interface SpeechControls {
   speakingKey: string | null;
   speak: (text: string, key: string) => void;
   stop: () => void;
-}
-
-function SpeakButton({
-  speaking,
-  onClick,
-  disabled,
-}: {
-  speaking: boolean;
-  onClick: () => void;
-  disabled: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className={`speak-btn${speaking ? " speak-btn--active" : ""}`}
-      onClick={onClick}
-      disabled={disabled}
-      aria-label={speaking ? "Stop speaking" : "Speak message"}
-      title={speaking ? "Stop speaking" : "Speak message"}
-    >
-      {speaking ? (
-        <Square size={9} fill="currentColor" aria-hidden="true" />
-      ) : (
-        <Volume2 size={11} aria-hidden="true" />
-      )}
-    </button>
-  );
 }
 
 function MessageBubble({
@@ -104,6 +77,18 @@ function ReplyBubble({ entry, speech }: { entry: LocalReply; speech: SpeechContr
   );
 }
 
+function StreamingReplyBubble({ entry }: { entry: LocalStreamingReply }) {
+  return (
+    <div className="msg msg--assistant" aria-live="polite">
+      <div className="msg__meta">
+        <span className="msg__chip">{entry.backend}</span>
+        <span className="msg__note">streaming…</span>
+      </div>
+      <div className="msg__bubble">{entry.content}</div>
+    </div>
+  );
+}
+
 function ThreadSkeleton() {
   return (
     <div className="thread-skeleton" aria-hidden="true">
@@ -157,6 +142,7 @@ export function ChatThread({
       ))}
       {shown.map((entry) => {
         if (entry.kind === "reply") return <ReplyBubble key={entry.id} entry={entry} speech={speech} />;
+        if (entry.kind === "streaming") return <StreamingReplyBubble key={entry.id} entry={entry} />;
         if (entry.kind === "job") return <JobCard key={entry.id} jobId={entry.jobId} onFinished={onJobFinished} />;
         return (
           <div key={entry.id} className="msg msg--user">

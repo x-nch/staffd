@@ -18,7 +18,15 @@ function PanelSkeleton() {
   );
 }
 
-/** Read-only system overview: health, schedule, MCP registry, metrics. */
+function formatUsd(value: number): string {
+  return `$${value.toFixed(4)}`;
+}
+
+function formatCap(value: number): string {
+  return value > 0 ? formatUsd(value) : "off";
+}
+
+/** Read-only system overview: health, schedule, MCP registry, spend, metrics. */
 export function SystemPage() {
   const { token, openModal } = useAuth();
   const connected = token !== null;
@@ -26,6 +34,7 @@ export function SystemPage() {
   const health = useResource((signal) => api.health(signal), [connected], { enabled: connected });
   const schedule = useResource((signal) => api.schedule(signal), [connected], { enabled: connected });
   const mcp = useResource((signal) => api.mcp(signal), [connected], { enabled: connected });
+  const spend = useResource((signal) => api.spend(signal), [connected], { enabled: connected });
   const metrics = useResource((signal) => api.metrics(signal), [connected], { enabled: connected });
 
   const groupedTools = useMemo(() => {
@@ -39,6 +48,11 @@ export function SystemPage() {
     return [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
   }, [mcp.data]);
 
+  const roleSpendToday = useMemo(
+    () => Object.entries(spend.data?.by_role_today ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+    [spend.data],
+  );
+
   const metricSamples = useMemo(() => {
     const lines = (metrics.data ?? "")
       .split("\n")
@@ -51,6 +65,7 @@ export function SystemPage() {
     health.reload();
     schedule.reload();
     mcp.reload();
+    spend.reload();
     metrics.reload();
   };
 
@@ -62,7 +77,11 @@ export function SystemPage() {
           <Button variant="ghost" onClick={refreshAll} disabled={!connected}>
             <RotateCw
               size={12}
-              className={health.refreshing || schedule.refreshing || mcp.refreshing ? "spin" : undefined}
+              className={
+                health.refreshing || schedule.refreshing || mcp.refreshing || spend.refreshing
+                  ? "spin"
+                  : undefined
+              }
               aria-hidden="true"
             />
             Refresh
@@ -196,6 +215,81 @@ export function SystemPage() {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              title="Spend"
+              meta={<span className="mono">GET /spend</span>}
+              className="panel--wide"
+            >
+              {spend.data === null ? (
+                spend.error !== null ? (
+                  <ErrorPanel message={spend.error} onRetry={spend.reload} />
+                ) : (
+                  <PanelSkeleton />
+                )
+              ) : (
+                <div className="stack-sm">
+                  <div className="kv-row">
+                    <span className="muted small-note">
+                      Today {formatUsd(spend.data.today_usd)} / cap{" "}
+                      {formatCap(spend.data.budget.daily_usd)}
+                    </span>
+                    <span className="muted small-note">
+                      Month {formatUsd(spend.data.month_usd)} / cap{" "}
+                      {formatCap(spend.data.budget.monthly_usd)}
+                    </span>
+                    <span className="muted small-note">
+                      Job cap {formatCap(spend.data.budget.job_usd)}
+                    </span>
+                  </div>
+                  {roleSpendToday.length > 0 && (
+                    <div className="chip-row">
+                      {roleSpendToday.map(([role, cost]) => (
+                        <span key={role} className="chip chip--neutral mono">
+                          {role} {formatUsd(cost)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {spend.data.recent.length === 0 ? (
+                    <p className="muted">No spend records yet.</p>
+                  ) : (
+                    <div className="table-wrap table-wrap--flush">
+                      <table className="jobs-table jobs-table--static" aria-label="Recent spend">
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th>Scope</th>
+                            <th>Role</th>
+                            <th>Model</th>
+                            <th>Tokens</th>
+                            <th>Cost</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {spend.data.recent.map((record, index) => (
+                            <tr key={`${record.ts}-${record.scope}-${index}`}>
+                              <td className="mono muted" title={absoluteTime(record.ts)}>
+                                {relativeTime(record.ts)}
+                              </td>
+                              <td className="mono">{record.scope}</td>
+                              <td>{record.role}</td>
+                              <td className="mono" title={record.provider}>
+                                {record.model}
+                              </td>
+                              <td className="mono muted">
+                                {record.input_tokens} / {record.output_tokens}
+                              </td>
+                              <td className="mono">{formatUsd(record.cost_usd)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
             </Panel>

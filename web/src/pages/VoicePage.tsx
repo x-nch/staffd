@@ -1,14 +1,23 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { RotateCw } from "lucide-react";
-import { API_HOST, api, describeError, type VoiceTimings } from "../api";
+import { LoaderCircle, Mic, RotateCw, Square } from "lucide-react";
+import {
+  API_HOST,
+  api,
+  describeError,
+  type VoiceControlRequestBody,
+  type VoiceTimings,
+} from "../api";
 import { useAuth } from "../auth/AuthContext";
 import { Button } from "../components/Button";
 import { PageHeader } from "../components/PageHeader";
+import { SpeakButton } from "../components/SpeakButton";
 import { EmptyState, ErrorPanel, Panel } from "../components/StateViews";
 import { useResource } from "../lib/hooks";
 import { absoluteTime, relativeTime } from "../lib/format";
-import { dateStamp } from "../lib/ids";
+import { dateStamp, elapsedClock } from "../lib/ids";
+import { useSpeech } from "./chat/useSpeech";
+import { useVoiceRecorder } from "./chat/useVoiceRecorder";
 
 type Tone = "green" | "indigo" | "cyan" | "amber" | "slate";
 
@@ -106,7 +115,125 @@ function TimingRows({ timings }: { timings: VoiceTimings }) {
   );
 }
 
-/** Voice loop console: read the published state, write the mute toggle. */
+/**
+ * Mic panel: record -> POST /audio/transcribe -> editable transcript ->
+ * POST /chat to qwen -> reply with a speak button (POST /audio/synthesize).
+ */
+export function MicPanel({ loopState }: { loopState: string }) {
+  const [transcript, setTranscript] = useState("");
+  const [reply, setReply] = useState<string | null>(null);
+  const [chatPending, setChatPending] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+  const recorder = useVoiceRecorder((text) => {
+    setTranscript((prev) => (prev.trim() === "" ? text : `${prev.trim()} ${text}`));
+  });
+  const speech = useSpeech();
+  const threadId = `voice-web-${dateStamp()}`;
+  const speaking = speech.speakingKey === "mic-reply";
+
+  const sendToQwen = async (): Promise<void> => {
+    const message = transcript.trim();
+    if (message === "" || chatPending) return;
+    setChatPending(true);
+    setChatError(null);
+    setReply(null);
+    speech.stop();
+    try {
+      const res = await api.chat({ thread_id: threadId, message, agent: "qwen", mode: "sync" });
+      if ("result" in res) setReply(res.result ?? "");
+      else setChatError("unexpected response shape");
+    } catch (err) {
+      setChatError(describeError(err));
+    } finally {
+      setChatPending(false);
+    }
+  };
+
+  return (
+    <Panel title="Mic" meta={<span className="mono">record · transcribe · qwen</span>}>
+      <div className="mic-panel">
+        {loopState !== "stopped" && (
+          <p className="mic-panel__warning">the always-on loop may also hold the mic</p>
+        )}
+        <div className="mic-panel__record-row">
+          <button
+            type="button"
+            className={`mic-record${recorder.recording ? " mic-record--recording" : ""}`}
+            onClick={recorder.toggle}
+            aria-pressed={recorder.recording}
+            aria-label={recorder.recording ? "Stop recording" : "Record voice message"}
+            disabled={recorder.transcribing || !recorder.supported}
+            title={
+              recorder.supported
+                ? undefined
+                : "Voice input needs MediaRecorder and a secure context"
+            }
+          >
+            {recorder.recording ? (
+              <Square size={12} fill="currentColor" aria-hidden="true" />
+            ) : (
+              <Mic size={16} aria-hidden="true" />
+            )}
+          </button>
+          {recorder.recording ? (
+            <span className="mic-status">
+              <span className="mic-dot" aria-hidden="true" />
+              {elapsedClock(recorder.elapsed)}
+            </span>
+          ) : recorder.transcribing ? (
+            <span className="mic-status mono">
+              <LoaderCircle size={11} className="spin" aria-hidden="true" /> transcribing...
+            </span>
+          ) : (
+            <span className="muted small-note">record a voice message, then edit the transcript</span>
+          )}
+        </div>
+        {recorder.error !== null && <p className="form-error">{recorder.error}</p>}
+
+        <label className="field">
+          <span className="field__label">Transcript</span>
+          <textarea
+            className="input form-textarea"
+            rows={3}
+            value={transcript}
+            onChange={(event) => setTranscript(event.target.value)}
+            aria-label="Transcript"
+            placeholder="transcript appears here"
+          />
+        </label>
+
+        <div className="mic-panel__send">
+          <Button
+            variant="primary"
+            onClick={() => void sendToQwen()}
+            disabled={transcript.trim() === "" || chatPending}
+          >
+            {chatPending ? "Sending…" : "Send to qwen"}
+          </Button>
+          <span className="mono muted small-note">thread {threadId}</span>
+        </div>
+
+        {chatError !== null && <p className="form-error">{chatError}</p>}
+        {reply !== null && (
+          <div className="msg msg--assistant">
+            <div className="msg__meta">
+              <span className="msg__chip">qwen</span>
+              <SpeakButton
+                speaking={speaking}
+                onClick={() => (speaking ? speech.stop() : speech.speak(reply, "mic-reply"))}
+                disabled={reply.trim() === ""}
+              />
+            </div>
+            <div className="msg__bubble">{reply === "" ? "(empty reply)" : reply}</div>
+          </div>
+        )}
+        {speech.error !== null && <p className="speech-note">{speech.error}</p>}
+      </div>
+    </Panel>
+  );
+}
+
+/** Voice loop console: read the published state, write the control knobs. */
 export function VoicePage() {
   const { token, openModal } = useAuth();
   const connected = token !== null;
@@ -117,13 +244,21 @@ export function VoicePage() {
   });
 
   const [controlMuted, setControlMuted] = useState<boolean | null>(null);
-  const [mutePending, setMutePending] = useState(false);
+  const [controlVad, setControlVad] = useState<boolean | null>(null);
+  const [wakeInput, setWakeInput] = useState<string | null>(null);
+  const [pendingControl, setPendingControl] = useState<"muted" | "vad" | "wake" | null>(null);
   const [controlError, setControlError] = useState<string | null>(null);
+  const [wakeStatus, setWakeStatus] = useState<{ kind: "saved" | "error"; text: string } | null>(
+    null,
+  );
 
   const snapshot = voice.data;
   const stateName = snapshot?.state ?? "stopped";
+  const serverControl = snapshot?.control;
   const derivedMuted = stateName === "muted" ? true : stateName === "stopped" ? null : false;
-  const shownMuted = controlMuted ?? derivedMuted ?? false;
+  const shownMuted = controlMuted ?? serverControl?.muted ?? derivedMuted ?? false;
+  const shownVad = controlVad ?? serverControl?.vad ?? true;
+  const shownWake = wakeInput ?? serverControl?.wake ?? "";
   const tone = toneFor(stateName);
   const active = stateName === "listening" || stateName === "thinking" || stateName === "speaking";
 
@@ -132,20 +267,41 @@ export function VoicePage() {
     return `voice-${dateStamp(Number.isNaN(base.getTime()) ? new Date() : base)}`;
   }, [snapshot?.updated_at]);
 
-  const toggleMute = async (): Promise<void> => {
-    const previous = shownMuted;
-    const next = !previous;
-    setControlMuted(next); // optimistic
-    setMutePending(true);
+  const applyControl = async (kind: "muted" | "vad", next: boolean): Promise<void> => {
+    const previous = kind === "muted" ? shownMuted : shownVad;
+    if (kind === "muted") setControlMuted(next);
+    else setControlVad(next);
+    setPendingControl(kind);
     setControlError(null);
     try {
-      const res = await api.setVoiceMuted(next);
-      setControlMuted(res.muted);
+      const body: VoiceControlRequestBody = kind === "muted" ? { muted: next } : { vad: next };
+      const res = await api.setVoiceControl(body);
+      if (res.muted !== undefined) setControlMuted(res.muted);
+      if (res.vad !== undefined) setControlVad(res.vad);
     } catch (err) {
-      setControlMuted(previous); // revert
+      if (kind === "muted") setControlMuted(previous);
+      else setControlVad(previous);
       setControlError(describeError(err));
     } finally {
-      setMutePending(false);
+      setPendingControl(null);
+    }
+  };
+
+  const saveWake = async (value: string): Promise<void> => {
+    setPendingControl("wake");
+    setWakeStatus(null);
+    setControlError(null);
+    try {
+      const res = await api.setVoiceControl({ wake: value });
+      setWakeInput(res.wake ?? "");
+      setWakeStatus({
+        kind: "saved",
+        text: value === "" ? "cleared - always listening" : "saved",
+      });
+    } catch (err) {
+      setWakeStatus({ kind: "error", text: describeError(err) });
+    } finally {
+      setPendingControl(null);
     }
   };
 
@@ -214,8 +370,8 @@ export function VoicePage() {
                         <input
                           type="checkbox"
                           checked={shownMuted}
-                          onChange={() => void toggleMute()}
-                          disabled={mutePending}
+                          onChange={() => void applyControl("muted", !shownMuted)}
+                          disabled={pendingControl !== null}
                         />
                         Mute
                       </label>
@@ -229,6 +385,56 @@ export function VoicePage() {
                         <> · stale {Math.round(snapshot.stale_s)}s</>
                       )}
                     </p>
+
+                    <div className="voice-controls">
+                      <label className="toggle">
+                        <input
+                          type="checkbox"
+                          checked={shownVad}
+                          onChange={() => void applyControl("vad", !shownVad)}
+                          disabled={pendingControl !== null}
+                        />
+                        VAD
+                      </label>
+                      <span className="voice-controls__desc">
+                        voice activity detection - off records fixed 8s windows
+                      </span>
+                    </div>
+
+                    <div className="wake-editor">
+                      <label className="field field--inline">
+                        <span className="field__label">wake</span>
+                        <input
+                          className="input input--mono wake-input"
+                          aria-label="Wake phrase"
+                          placeholder="always listening"
+                          value={shownWake}
+                          onChange={(event) => setWakeInput(event.target.value)}
+                          disabled={pendingControl === "wake"}
+                        />
+                      </label>
+                      <Button
+                        onClick={() => void saveWake(shownWake.trim())}
+                        disabled={pendingControl !== null}
+                      >
+                        Save
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        onClick={() => void saveWake("")}
+                        disabled={pendingControl !== null}
+                      >
+                        Clear
+                      </Button>
+                      {wakeStatus !== null && (
+                        <span
+                          className={wakeStatus.kind === "saved" ? "form-notice" : "form-error"}
+                        >
+                          {wakeStatus.text}
+                        </span>
+                      )}
+                    </div>
+
                     <p className="voice-status__hint mono">
                       {`POST /voice/control {"muted": ${String(shownMuted)}}`}
                     </p>
@@ -287,6 +493,8 @@ export function VoicePage() {
                   )}
                 </Panel>
 
+                <MicPanel loopState={stateName} />
+
                 {snapshot?.timings !== undefined && (
                   <Panel
                     title="Timings"
@@ -338,7 +546,7 @@ export function VoicePage() {
                     </div>
                   </div>
                   <p className="muted small-note note-pad">
-                    The loop owns the mic; the console reads state and writes the mute toggle.
+                    The loop owns the mic; the console reads state and writes the control knobs.
                   </p>
                 </Panel>
               </div>

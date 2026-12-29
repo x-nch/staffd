@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useSearchParams } from "react-router-dom";
 import { LoaderCircle, Mic, Plus, RotateCw, Square } from "lucide-react";
-import { api, describeError, isApiError, type JobDetail } from "../../api";
+import {
+  api,
+  chatStream,
+  describeError,
+  isAbortError,
+  isApiError,
+  type JobDetail,
+} from "../../api";
 import { useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/Button";
 import { PageHeader } from "../../components/PageHeader";
@@ -62,6 +69,7 @@ export function ChatPage() {
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const streamAbort = useRef<AbortController | null>(null);
 
   const [speakReplies, setSpeakReplies] = useState<boolean>(
     () => localStorage.getItem(SPEAK_REPLIES_KEY) === "true",
@@ -79,6 +87,7 @@ export function ChatPage() {
 
   useEffect(() => {
     setEntries([]);
+    return () => streamAbort.current?.abort();
   }, [threadId]);
 
   const appendReply = useCallback(
@@ -147,6 +156,9 @@ export function ChatPage() {
   const send = async (): Promise<void> => {
     const message = draft.trim();
     if (message === "" || pending || threadId === "") return;
+    streamAbort.current?.abort();
+    const controller = new AbortController();
+    streamAbort.current = controller;
     setPending(true);
     setSendError(null);
     try {
@@ -176,6 +188,59 @@ export function ChatPage() {
         } else {
           appendReply(`opencode:${resolved.name}`, "(unexpected response shape)", false);
         }
+      } else if (resolved.kind === "model" && !temporary) {
+        const streamId = crypto.randomUUID();
+        let tokens = "";
+        let finalText: string | null = null;
+        setEntries((prev) => [
+          ...prev,
+          { kind: "streaming", id: streamId, backend: resolved.name, content: "" },
+        ]);
+        reloadMessages();
+        try {
+          for await (const event of chatStream(
+            { thread_id: threadId, message, agent: resolved.name, mode: "sync" },
+            controller.signal,
+          )) {
+            if (event.event === "token") {
+              tokens += event.text;
+              setEntries((prev) =>
+                prev.map((entry) =>
+                  entry.kind === "streaming" && entry.id === streamId
+                    ? { ...entry, content: tokens }
+                    : entry,
+                ),
+              );
+            } else if (event.event === "final") {
+              finalText = event.result ?? tokens;
+              break;
+            } else {
+              throw new Error(event.detail);
+            }
+          }
+          if (controller.signal.aborted) return;
+          if (finalText !== null) {
+            const content = finalText;
+            setEntries((prev) =>
+              prev.map((entry) =>
+                entry.kind === "streaming" && entry.id === streamId
+                  ? {
+                      kind: "reply",
+                      id: entry.id,
+                      backend: entry.backend,
+                      content,
+                      persisted: true,
+                    }
+                  : entry,
+              ),
+            );
+            reloadMessages();
+          }
+        } finally {
+          if (finalText === null) {
+            setEntries((prev) => prev.filter((entry) => entry.id !== streamId));
+          }
+        }
       } else if (resolved.kind === "model") {
         const res = await api.chat({
           thread_id: threadId,
@@ -185,7 +250,6 @@ export function ChatPage() {
           ephemeral: temporary,
         });
         if ("result" in res) appendReply(resolved.name, res.result ?? "", !temporary);
-        if (!temporary) reloadMessages();
       } else if (!temporary && mode === "background") {
         const res = await api.chat({
           thread_id: threadId,
@@ -213,6 +277,7 @@ export function ChatPage() {
       }
       setDraft("");
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) return;
       setSendError(isApiError(err) && err.status === 400 ? err.detail : describeError(err));
     } finally {
       setPending(false);

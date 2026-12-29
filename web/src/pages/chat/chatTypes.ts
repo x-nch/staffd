@@ -18,6 +18,16 @@ export interface LocalReply {
   note?: string;
 }
 
+/** A reply whose tokens are still arriving from /chat/stream. */
+export interface LocalStreamingReply {
+  kind: "streaming";
+  id: string;
+  /** Backend whose tokens are streaming in, e.g. "qwen". */
+  backend: string;
+  /** Tokens received so far. */
+  content: string;
+}
+
 export interface LocalJob {
   kind: "job";
   id: string;
@@ -25,4 +35,4 @@ export interface LocalJob {
   threadId: string;
 }
 
-export type LocalEntry = LocalReply | LocalJob | LocalUserMessage;
+export type LocalEntry = LocalReply | LocalStreamingReply | LocalJob | LocalUserMessage;
